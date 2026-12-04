@@ -6,6 +6,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
     case mz3_30 = "MZ3 30"
     case mmax2 = "Mmax2 110P"
     case mzmix25 = "MZ MIX 25"
+    case f2z = "F2z 110 MAX"
 
     var id: String { rawValue }
 
@@ -20,6 +21,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
         case .mz3_30: return "Mz3 30 v2.37.8412"
         case .mmax2: return "Mmax2 110P v6.4.1"
         case .mzmix25: return "MZ MIX 25 v3.1.5"
+        case .f2z: return "F2z 110 MAX v865"
         }
     }
 
@@ -115,6 +117,34 @@ enum FirmwareCatalog {
         size: 412_736, label: "MZ MIX 25 解速（第三方上传）", thirdParty: true
     )
 
+    static let f2zStock = FirmwareAsset(
+        fileName: "F2Z_DIS_v865_stock.bin",
+        sha256: "67550fb0783ce6d202b0437d656d4a0c5049b34d567785166303061c66bea9d4",
+        size: 412_840, label: "F2z 110 MAX v865 · 原厂恢复", thirdParty: false
+    )
+
+    static let f2zSpeed = FirmwareAsset(
+        fileName: "F2Z_DIS_v865_25.bin",
+        sha256: "8ada27246f41818f41cc9333c0eff4798119b578fa7abb0e6c61165f21861672",
+        size: 412_840, label: "F2z 110 MAX v865 · 显示解锁", thirdParty: false
+    )
+
+    static let f2zRescue = FirmwareAsset(
+        fileName: "F2Z_DIS_v865_rescue.bin",
+        sha256: "3737f0a709b95820035c4f44ec458784eaab8545e5068dded0aa653a5baf72c9",
+        size: 412_840, label: "F2z 110 MAX v865 · MZ2024 兼容救砖", thirdParty: false
+    )
+
+    static func rescue(for profile: FirmwareProfile) -> FirmwareAsset? {
+        profile == .f2z ? f2zRescue : nil
+    }
+
+    static func assets(for profile: FirmwareProfile) -> [FirmwareAsset] {
+        [stock(for: profile), speed(for: profile), rescue(for: profile),
+         voltage(for: profile, stock: true), voltage(for: profile, stock: false),
+         tft(for: profile)].compactMap { $0 }
+    }
+
     // MARK: TFT
 
     static let tftStock = FirmwareAsset(
@@ -131,6 +161,7 @@ enum FirmwareCatalog {
         case .mz3_30: return mz3Original
         case .mmax2: return mmax2Stock
         case .mzmix25: return mzmix25Stock
+        case .f2z: return f2zStock
         }
     }
 
@@ -140,6 +171,7 @@ enum FirmwareCatalog {
         case .mz3_30: return mz3Speed
         case .mmax2: return mmax2Speed
         case .mzmix25: return mzmix25Speed
+        case .f2z: return f2zSpeed
         }
     }
 

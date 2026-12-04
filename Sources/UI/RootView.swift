@@ -300,13 +300,7 @@ struct RootView: View {
     }
 
     private var firmwareRows: [FirmwareAsset] {
-        [
-            FirmwareCatalog.stock(for: model.profile),
-            FirmwareCatalog.speed(for: model.profile),
-            FirmwareCatalog.voltage(for: model.profile, stock: true),
-            FirmwareCatalog.voltage(for: model.profile, stock: false),
-            FirmwareCatalog.tft(for: model.profile),
-        ].compactMap { $0 }
+        FirmwareCatalog.assets(for: model.profile)
     }
 
     private func checkText(_ asset: FirmwareAsset) -> String {
@@ -342,6 +336,16 @@ struct RootView: View {
                     style: .danger,
                     enabled: canWrite
                 ) { model.requestWrite(.disSpeed) }
+
+                if let rescue = FirmwareCatalog.rescue(for: model.profile) {
+                    ActionButton(title: "F2z DIS 兼容救砖",
+                                 subtitle: rescue.fileName,
+                                 icon: "exclamationmark.triangle",
+                                 style: .danger,
+                                 enabled: canWrite) {
+                        model.requestWrite(.disRescue)
+                    }
+                }
 
                 if model.profile.hasVoltageOptions {
                     Divider().overlay(Color.nbStroke)

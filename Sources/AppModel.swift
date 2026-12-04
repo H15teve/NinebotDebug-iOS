@@ -195,6 +195,7 @@ final class AppModel: ObservableObject {
         case "0WDA": target = .untested
         case "4LDA", "4LDB": target = .mz3_30
         case "2PDE": target = .mzmix25
+        case "0KDK": target = .f2z
         case "1RDA", "1RDF": target = .mmax2
         default: target = nil
         }
@@ -276,13 +277,7 @@ final class AppModel: ObservableObject {
     }
 
     func verifyProfile() {
-        let assets = [
-            FirmwareCatalog.stock(for: profile),
-            FirmwareCatalog.speed(for: profile),
-            FirmwareCatalog.voltage(for: profile, stock: true),
-            FirmwareCatalog.voltage(for: profile, stock: false),
-            FirmwareCatalog.tft(for: profile),
-        ].compactMap { $0 }
+        let assets = FirmwareCatalog.assets(for: profile)
 
         checks = [:]
         for asset in assets { checks[asset.fileName] = "校验中…" }
@@ -316,7 +311,10 @@ final class AppModel: ObservableObject {
             return
         }
         guard !busy else { return }
-        let request = kind.describe(profile: profile,
+        let selectedProfile = profile
+        let selectedDevice = connectedDeviceID
+        guard validateF2zTarget(for: kind, profile: selectedProfile) else { return }
+        let request = kind.describe(profile: selectedProfile,
                                     customDIS: customDIS,
                                     customTFT: customTFT)
         confirm = ConfirmState(
@@ -330,20 +328,34 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     self.confirm = ConfirmState(
                         title: "二次确认",
-                        message: "写入前请确认目标车型为【\(self.profile.rawValue)】，车辆电量充足且不要断电。写错板型或断电可能导致仪表无法启动。",
+                        message: "写入前请确认目标车型为【\(selectedProfile.rawValue)】，车辆电量充足且不要断电。写错板型或断电可能导致仪表无法启动。",
                         confirmLabel: "确认写入",
                         destructive: true,
-                        onConfirm: { [weak self] in self?.executeWrite(kind) }
+                        onConfirm: { [weak self] in self?.executeWrite(kind, profile: selectedProfile, device: selectedDevice) }
                     )
                 }
             }
         )
     }
 
-    private func executeWrite(_ kind: WriteKind) {
-        guard !busy else { return }
+    private func validateF2zTarget(for kind: WriteKind, profile: FirmwareProfile) -> Bool {
+        let rescue = kind == .disRescue
+        let f2zDIS = profile == .f2z && (kind == .disStock || kind == .disSpeed)
+        if rescue || f2zDIS {
+            guard profile == .f2z, identity?.serial.uppercased().hasPrefix("0KDK") == true else {
+                alert = AlertState(title: "目标车型不匹配", message: "F2z v865 固件仅用于已认证的 F2z 110 MAX（0KDK）。")
+                return false
+            }
+        }
+        return true
+    }
+
+    private func executeWrite(_ kind: WriteKind, profile: FirmwareProfile, device: UUID?) {
+        guard !busy, authenticated, device == connectedDeviceID,
+              validateF2zTarget(for: kind, profile: profile) else { return }
         busy = true
         progress = 0
+        progressDetail = ""
         stage = "准备固件…"
         appendLog("===== 开始写入 \(kind.logTitle) =====")
         Task {
@@ -359,10 +371,14 @@ final class AppModel: ObservableObject {
                         self?.appendLog("[OTA] \(text)")
                     }
                 }
+                var estimate = TransferEstimate()
                 let onProgress: (Int, Int, Int) -> Void = { [weak self] percent, index, total in
+                    let now = ProcessInfo.processInfo.systemUptime
                     Task { @MainActor in
-                        self?.progress = Double(percent) / 100
-                        self?.progressDetail = "\(index)/\(total) 包 · \(percent)%"
+                        guard let self, self.busy else { return }
+                        self.progress = Double(percent) / 100
+                        let remaining = estimate.update(packet: index, total: total, time: now)
+                        self.progressDetail = "\(index)/\(total) 包 · \(percent)%\(remaining)"
                     }
                 }
                 switch kind {
@@ -437,6 +453,7 @@ final class AppModel: ObservableObject {
 enum WriteKind {
     case disStock
     case disSpeed
+    case disRescue
     case disVoltageStock
     case disVoltageUnlock
     case tftStock
@@ -447,6 +464,7 @@ enum WriteKind {
         switch self {
         case .disStock: return "DIS 原厂"
         case .disSpeed: return "DIS 显示解锁"
+        case .disRescue: return "F2z DIS 兼容救砖"
         case .disVoltageStock: return "DIS 原厂 + 时间电压"
         case .disVoltageUnlock: return "DIS 显示解锁 + 时间电压"
         case .tftStock: return "TFT 原厂"
@@ -473,6 +491,9 @@ enum WriteKind {
                 message: "\(asset.fileName)\nsize \(asset.size)\n\(asset.thirdParty ? "⚠️ 第三方用户上传固件，请自行确认来源。\n" : "")"
                     + "只改写显示/限速相关数据，需自行承担合规与安全风险。"
             )
+        case .disRescue:
+            return Description(title: FirmwareCatalog.f2zRescue.label,
+                               message: "仅用于 F2z 110 MAX 的 F2ZVCU 原厂包被 MZ2024 DIS 引导层拒绝的情况。请确认车型和板卡。")
         case .disVoltageStock, .disVoltageUnlock:
             let stock = (self == .disVoltageStock)
             let asset = FirmwareCatalog.voltage(for: profile, stock: stock)
@@ -495,6 +516,11 @@ enum WriteKind {
         switch self {
         case .disStock: return try FirmwareCatalog.load(FirmwareCatalog.stock(for: profile))
         case .disSpeed: return try FirmwareCatalog.load(FirmwareCatalog.speed(for: profile))
+        case .disRescue:
+            guard let asset = FirmwareCatalog.rescue(for: profile) else {
+                throw BLEError.message("当前型号没有兼容救砖包")
+            }
+            return try FirmwareCatalog.load(asset)
         case .disVoltageStock:
             guard let asset = FirmwareCatalog.voltage(for: profile, stock: true) else {
                 throw BLEError.message("当前型号没有时间电压固件")
@@ -517,5 +543,29 @@ enum WriteKind {
             guard let customTFT else { throw BLEError.message("尚未选择自定义 TFT 文件") }
             return customTFT.data
         }
+    }
+}
+
+
+private struct TransferEstimate {
+    private var sample: (packet: Int, time: TimeInterval)?
+    private var packetsPerSecond: Double?
+
+    mutating func update(packet: Int, total: Int, time: TimeInterval) -> String {
+        guard packet < total else { return "" }
+        if let sample {
+            let elapsed = time - sample.time
+            if elapsed >= 0.5, packet > sample.packet {
+                let rate = Double(packet - sample.packet) / elapsed
+                packetsPerSecond = packetsPerSecond.map { $0 * 0.7 + rate * 0.3 } ?? rate
+                self.sample = (packet, time)
+            }
+        } else {
+            sample = (packet, time)
+        }
+        guard let rate = packetsPerSecond, rate > 0 else { return " · 预计剩余时间计算中" }
+        let seconds = max(1, Int(ceil(Double(total - packet) / rate)))
+        if seconds < 60 { return " · 预计剩余 \(seconds) 秒" }
+        return " · 预计剩余 \(seconds / 60) 分 \(seconds % 60) 秒"
     }
 }
