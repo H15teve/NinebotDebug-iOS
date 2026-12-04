@@ -1,0 +1,36 @@
+name: NinebotDebugIOS
+options:
+  developmentLanguage: zh-Hans
+settings:
+  base:
+    SWIFT_VERSION: 5.0
+    IPHONEOS_DEPLOYMENT_TARGET: 16.0
+targets:
+  NinebotDebugIOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - App
+      - path: Firmware
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.jason.ninebotdebug
+        MARKETING_VERSION: 1.0
+        CURRENT_PROJECT_VERSION: 6
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 九号蓝牙诊断
+        INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: 扫描附近的蓝牙设备，并在你选择设备后查看服务和可读数据。
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        SUPPORTS_MACCATALYST: NO
+        ENABLE_PREVIEWS: NO
+schemes:
+  NinebotDebugIOS:
+    build:
+      targets:
+        NinebotDebugIOS: all
