@@ -151,3 +151,121 @@ struct StatusPill: View {
         .overlay(Capsule().stroke(color.opacity(0.3), lineWidth: 1))
     }
 }
+
+struct GradientBackground: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.043, green: 0.063, blue: 0.094), Color.nbBackground],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            RadialGradient(
+                colors: [Color.nbAccent.opacity(0.12), .clear],
+                center: .init(x: 0.5, y: 0.02),
+                startRadius: 8,
+                endRadius: 460
+            )
+        }
+        .ignoresSafeArea()
+    }
+}
+
+struct Chip: View {
+    let title: String
+    let subtitle: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.system(size: 9))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(selected ? Color.black : Color.white.opacity(0.85))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(
+                Capsule().fill(selected ? Color.nbAccent : Color.nbCardDeep)
+            )
+            .overlay(
+                Capsule().stroke(selected ? Color.clear : Color.nbStroke, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct StepRow: View {
+    let index: Int
+    let title: String
+    let detail: String
+    let state: State
+
+    enum State { case done, current, idle }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(background)
+                    .frame(width: 22, height: 22)
+                if state == .done {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color.black)
+                } else {
+                    Text("\(index)")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(foreground)
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(state == .idle ? Color.nbTextDim : Color.white)
+                Text(detail)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(Color.nbTextDim)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var background: Color {
+        switch state {
+        case .done: return .nbAccent
+        case .current: return .nbAccent.opacity(0.16)
+        case .idle: return .nbCardDeep
+        }
+    }
+
+    private var foreground: Color {
+        state == .current ? .nbAccent : .nbTextDim
+    }
+}
+
+struct InlineAction: View {
+    let title: String
+    var icon: String? = nil
+    var destructive: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let icon { Image(systemName: icon).font(.system(size: 10, weight: .semibold)) }
+                Text(title).font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(destructive ? Color.nbDanger : Color.nbTextDim)
+            .padding(.vertical, 6)
+        }
+        .buttonStyle(.plain)
+    }
+}

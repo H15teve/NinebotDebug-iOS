@@ -91,6 +91,11 @@ final class VehicleBLEClient: NSObject {
     private var highestReceived = -1
     private var receiveBuffer = Data()
     private var writeQueue: [Data] = []
+    private struct WriteWaiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Void, Error>
+    }
+    private var writeWaiters: [WriteWaiter] = []
     private var writeInFlight = false
     private var hasWrittenOnce = false
     private var scanTimer: DispatchWorkItem?
@@ -233,6 +238,11 @@ final class VehicleBLEClient: NSObject {
         txCharacteristic = nil
         rxCharacteristic = nil
         writeQueue.removeAll()
+        let waiters = writeWaiters
+        writeWaiters.removeAll()
+        for waiter in waiters {
+            waiter.continuation.resume(throwing: BLEError.message("蓝牙连接已断开"))
+        }
         receiveBuffer = Data()
         if let pending {
             self.pending = nil
@@ -290,7 +300,13 @@ final class VehicleBLEClient: NSObject {
             self.highestReceived = -1
         }
         self.emitStatus("正在使用本机保存的密钥认证…")
-        try await authenticate(identity)
+        do {
+            try await authenticate(identity)
+        } catch {
+            self.emitStatus("第一次认证没回应，500ms 后重试…")
+            try await Task.sleep(nanoseconds: 500_000_000)
+            try await authenticate(identity)
+        }
     }
 
     func pair() async throws -> [UInt8] {
@@ -341,7 +357,8 @@ final class VehicleBLEClient: NSObject {
         let reply = try await performRequest(
             initial: false,
             timeout: 6,
-            predicate: { $0.count >= 7 && $0.u8(3) == 0x04 && $0.u8(5) == 0x5D }
+            predicate: { $0.count >= 7 && $0.u8(3) == 0x04 && $0.u8(5) == 0x5D },
+            teardownOnTimeout: false
         ) {
             try self.sendEncryptedRequest(Hex.data("5AA50E3E045D00") + identity.serialBytes)
         }
@@ -354,18 +371,52 @@ final class VehicleBLEClient: NSObject {
 
     func setHandleRGB(_ rgb: Data) async throws {
         guard authenticated else { throw BLEError.message("车辆尚未完成 Encryption2 认证") }
-        try await runOnQueue {
-            try self.sendEncryptedNoWait(
-                Self.buildBoardPlainFrame(board: Self.disBoardId, command: Self.cmdWriteNoResponse,
-                                          index: Self.disHandleRgb1Index, data: rgb)
-            )
-        }
-        try await Task.sleep(nanoseconds: Self.rgbInterval)
-        try await runOnQueue {
-            try self.sendEncryptedNoWait(
-                Self.buildBoardPlainFrame(board: Self.disBoardId, command: Self.cmdWriteNoResponse,
-                                          index: Self.disHandleRgb2Index, data: rgb)
-            )
+        guard rgb.count == 4 else { throw BLEError.message("灯条颜色必须是 4 字节 RGBW") }
+
+        // 安卓用 WRITE_NO_RESPONSE；iOS 上部分车机固件会静默丢弃无应答写，
+        // 所以这里强制走 ATT 带应答写，至少能确认包到了对端 GATT 层。
+        let first = try await runOnQueue { try self.encryptedBoardFrame(index: Self.disHandleRgb1Index, data: rgb) }
+        try await writeWithResponse(first, label: "RGB1 142")
+        try await Task.sleep(nanoseconds: 180_000_000)
+        let second = try await runOnQueue { try self.encryptedBoardFrame(index: Self.disHandleRgb2Index, data: rgb) }
+        try await writeWithResponse(second, label: "RGB2 157")
+        emitLog("[RGB] 142/157 已通过带应答写入发送 (\(Hex.spaced(rgb)))")
+    }
+
+    private func encryptedBoardFrame(index: Int, data: Data) throws -> Data {
+        let plain = Self.buildBoardPlainFrame(
+            board: Self.disBoardId,
+            command: Self.cmdWriteNoResponse,
+            index: index,
+            data: data
+        )
+        let counter = try nextCounter()
+        guard let encryption else { throw BLEError.message("Encryption2 会话尚未建立") }
+        return try encryption.encryptFrame(counter: counter, plain: plain)
+    }
+
+    private func writeWithResponse(_ data: Data, label: String) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                guard let peripheral = self.peripheral, let tx = self.txCharacteristic else {
+                    continuation.resume(throwing: BLEError.message("\(label)：蓝牙写入通道不可用"))
+                    return
+                }
+                guard tx.properties.contains(.write) else {
+                    // 特性不支持带应答写，退回无应答队列
+                    self.enqueueWrite(data)
+                    continuation.resume()
+                    return
+                }
+                let waiter = WriteWaiter(id: UUID(), continuation: continuation)
+                self.writeWaiters.append(waiter)
+                peripheral.writeValue(data, for: tx, type: .withResponse)
+                self.queue.asyncAfter(deadline: .now() + 3) {
+                    guard let index = self.writeWaiters.firstIndex(where: { $0.id == waiter.id }) else { return }
+                    let stale = self.writeWaiters.remove(at: index)
+                    stale.continuation.resume(throwing: BLEError.message("\(label)：等待写入确认超时"))
+                }
+            }
         }
     }
 
@@ -633,6 +684,7 @@ final class VehicleBLEClient: NSObject {
         timeout: TimeInterval,
         predicate: @escaping (Data) -> Bool,
         interim: ((Data) -> Void)? = nil,
+        teardownOnTimeout: Bool = true,
         send: @escaping () throws -> Void
     ) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
@@ -649,8 +701,13 @@ final class VehicleBLEClient: NSObject {
                 let work = DispatchWorkItem { [weak self] in
                     guard let self, let current = self.pending, current.id == requestID else { return }
                     self.pending = nil
-                    continuation.resume(throwing: BLEError.message("车辆响应超时；连接已停止以确保状态确定"))
-                    self.fail("车辆响应超时，已断开连接")
+                    if teardownOnTimeout {
+                        continuation.resume(throwing: BLEError.message("车辆响应超时；连接已停止以确保状态确定"))
+                        self.fail("车辆响应超时，已断开连接")
+                    } else {
+                        continuation.resume(throwing: BLEError.message("车辆没有回应认证请求（密钥可能已过期）"))
+                        self.emitStatus("认证超时，连接保留；可删除本机密钥后重新配对")
+                    }
                 }
                 request.timeout = work
                 self.pending = request
@@ -955,6 +1012,14 @@ extension VehicleBLEClient: CBCentralManagerDelegate, CBPeripheralDelegate {
         error: Error?
     ) {
         writeInFlight = false
+        if !writeWaiters.isEmpty {
+            let waiter = writeWaiters.removeFirst()
+            if let error {
+                waiter.continuation.resume(throwing: error)
+            } else {
+                waiter.continuation.resume()
+            }
+        }
         if let error {
             emitStatus("写入失败：\(error.localizedDescription)")
         }

@@ -6,13 +6,15 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
     case mz3_30 = "MZ3 30"
     case mmax2 = "Mmax2 110P"
     case mzmix25 = "MZ MIX 25"
-    case f2z = "F2z 110 MAX"
+    case f2z110max = "F2z 110 MAX"
 
     var id: String { rawValue }
 
     var isMzMix: Bool { self == .mzmix2024 || self == .untested }
     var hasVoltageOptions: Bool { isMzMix }
-    var hasTFT: Bool { isMzMix || self == .f2z }
+    /// 上游 2.7.1 引用了 F2Z_110MAX_TFT_v342.bin，但仓库和 Release 都没有这个文件，
+    /// 因此 F2z 暂时不提供 TFT 写入（避免点了才报错）。
+    var hasTFT: Bool { isMzMix || self == .f2z110max }
 
     var subtitle: String {
         switch self {
@@ -21,7 +23,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
         case .mz3_30: return "Mz3 30 v2.37.8412"
         case .mmax2: return "Mmax2 110P v6.4.1"
         case .mzmix25: return "MZ MIX 25 v3.1.5"
-        case .f2z: return "F2z 110 MAX v865"
+        case .f2z110max: return "F2z 110 MAX v865"
         }
     }
 
@@ -117,33 +119,25 @@ enum FirmwareCatalog {
         size: 412_736, label: "MZ MIX 25 解速（第三方上传）", thirdParty: true
     )
 
+    // MARK: F2z 110 MAX（上游 2.7.0 / 2.7.1 新增）
+
     static let f2zStock = FirmwareAsset(
         fileName: "F2Z_DIS_v865_stock.bin",
         sha256: "67550fb0783ce6d202b0437d656d4a0c5049b34d567785166303061c66bea9d4",
-        size: 412_840, label: "F2z 110 MAX v865 · 原厂恢复", thirdParty: false
-    )
-
-    static let f2zSpeed = FirmwareAsset(
-        fileName: "F2Z_DIS_v865_25.bin",
-        sha256: "8ada27246f41818f41cc9333c0eff4798119b578fa7abb0e6c61165f21861672",
-        size: 412_840, label: "F2z 110 MAX v865 · 显示解锁", thirdParty: false
+        size: 412_840, label: "F2z 110 MAX 原厂 v865", thirdParty: false
     )
 
     static let f2zRescue = FirmwareAsset(
         fileName: "F2Z_DIS_v865_rescue.bin",
         sha256: "3737f0a709b95820035c4f44ec458784eaab8545e5068dded0aa653a5baf72c9",
-        size: 412_840, label: "F2z 110 MAX v865 · MZ2024 兼容救砖", thirdParty: false
+        size: 412_840, label: "F2z 救砖固件（MZ2024 兼容层）", thirdParty: false
     )
 
-    static func rescue(for profile: FirmwareProfile) -> FirmwareAsset? {
-        profile == .f2z ? f2zRescue : nil
-    }
-
-    static func assets(for profile: FirmwareProfile) -> [FirmwareAsset] {
-        [stock(for: profile), speed(for: profile), rescue(for: profile),
-         voltage(for: profile, stock: true), voltage(for: profile, stock: false),
-         tft(for: profile)].compactMap { $0 }
-    }
+    static let f2zSpeed = FirmwareAsset(
+        fileName: "F2Z_DIS_v865_25.bin",
+        sha256: "8ada27246f41818f41cc9333c0eff4798119b578fa7abb0e6c61165f21861672",
+        size: 412_840, label: "F2z 110 MAX 显示解速 v865", thirdParty: false
+    )
 
     // MARK: TFT
 
@@ -153,13 +147,13 @@ enum FirmwareCatalog {
         size: 1_791_280, label: "TFT 原厂 Z019CYX25E8C8297 v341", thirdParty: false
     )
 
+    // MARK: - 选择
+
     static let f2zTFT = FirmwareAsset(
         fileName: "F2Z_110MAX_TFT_v342.bin",
         sha256: "65973f1858607d63f0a0f2e98580fcb1f835e1afc5280c5bcfcae788775acfc1",
         size: 1_791_552, label: "F2z 110 MAX TFT 原厂 v342", thirdParty: false
     )
-
-    // MARK: - 选择
 
     static func stock(for profile: FirmwareProfile) -> FirmwareAsset {
         switch profile {
@@ -167,7 +161,7 @@ enum FirmwareCatalog {
         case .mz3_30: return mz3Original
         case .mmax2: return mmax2Stock
         case .mzmix25: return mzmix25Stock
-        case .f2z: return f2zStock
+        case .f2z110max: return f2zStock
         }
     }
 
@@ -177,7 +171,7 @@ enum FirmwareCatalog {
         case .mz3_30: return mz3Speed
         case .mmax2: return mmax2Speed
         case .mzmix25: return mzmix25Speed
-        case .f2z: return f2zSpeed
+        case .f2z110max: return f2zSpeed
         }
     }
 
@@ -190,8 +184,14 @@ enum FirmwareCatalog {
     }
 
     static func tft(for profile: FirmwareProfile) -> FirmwareAsset? {
-        if profile == .f2z { return f2zTFT }
+        if profile == .f2z110max { return f2zTFT }
         return profile.isMzMix ? tftStock : nil
+    }
+
+    /// 只有 F2z 有救砖包：用 MZ2024 引导头包住 F2Z v865 载荷，
+    /// 给那些被原厂 MZ2024 DIS 引导层拒绝 raw F2ZVCU 的车用。
+    static func rescue(for profile: FirmwareProfile) -> FirmwareAsset? {
+        profile == .f2z110max ? f2zRescue : nil
     }
 
     // MARK: - 读取与校验
