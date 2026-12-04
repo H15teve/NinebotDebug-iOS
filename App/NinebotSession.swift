@@ -30,6 +30,7 @@ final class NinebotSession {
     private(set) var flashing = false
     var authenticatedModel: String? { NinebotCatalog.model(for: slot) }
     private var timeout: DispatchWorkItem?
+    private var handshakeRetry: DispatchWorkItem?
     private var serial = Data(), parameter = Data(), candidate = Data()
     private var slot: String = ""
     private(set) var phase = Phase.idle
@@ -44,7 +45,10 @@ final class NinebotSession {
         self.report = report
     }
 
-    deinit { timeout?.cancel() }
+    deinit {
+        timeout?.cancel()
+        handshakeRetry?.cancel()
+    }
 
     func begin() {
         do {
@@ -52,8 +56,7 @@ final class NinebotSession {
             try crypto.setKey(initialName, nil)
             phase = .preparing
             report("正在读取九号认证参数…")
-            try send(0x5b, board: 0x04)
-            deadline(after: 6)
+            try sendHandshake(0x5b, phase: .preparing, timeoutMessage: "读取车辆认证参数超时，请重新连接后重试")
         } catch { fail(error.localizedDescription) }
     }
 
@@ -74,6 +77,8 @@ final class NinebotSession {
                 guard frame.src == 0x04, frame.dst == 0x3e else { continue }
                 switch (phase, frame.command) {
                 case (.preparing, 0x5b):
+                    handshakeRetry?.cancel()
+                    timeout?.cancel()
                     guard frame.payload.count >= 30 else { fail("车辆身份数据长度无效"); return }
                     parameter = Data(frame.payload.prefix(16))
                     serial = Data(frame.payload.dropFirst(16).prefix(14))
@@ -112,6 +117,7 @@ final class NinebotSession {
                     guard frame.index == 1 else { fail("车辆拒绝认证"); return }
                     timeout?.cancel()
                     phase = .ready
+                    handshakeRetry?.cancel()
                     report("九号认证成功")
                 default: break
                 }
@@ -148,6 +154,8 @@ final class NinebotSession {
 
     func fail(_ message: String) {
         timeout?.cancel()
+        handshakeRetry?.cancel()
+        preparingPairing = false
         let complete = pendingIAP
         pendingIAP = nil
         if let complete { complete(.failure(IAPError.message(message))) }
@@ -164,7 +172,8 @@ final class NinebotSession {
                 assembler.reset()
                 preparingPairing = false
                 try send(0x5c, board: 0x04, payload: secret)
-                deadline(after: 60)
+                report("配对请求已发出，等待车辆提示")
+                deadline(after: 60, message: "临时配对超时，请重连并在提示出现时短按车辆 P 键")
                 return
             }
             try crypto.setKey(candidate, parameter)
@@ -191,7 +200,7 @@ final class NinebotSession {
             pendingIAP = { continuation.resume(with: $0) }
             do {
                 try send(command, board: board, index: index, payload: payload)
-                deadline(after: 5)
+                deadline(after: 5, message: "等待车辆固件操作响应超时")
             } catch { fail(error.localizedDescription) }
         }
     }
@@ -301,8 +310,8 @@ final class NinebotSession {
         try crypto.setKey(candidate, parameter)
         phase = .authenticating
         report("正在认证…")
-        try send(0x5d, board: 0x04, payload: serial)
-        deadline(after: 6)
+        try sendHandshake(0x5d, phase: .authenticating, payload: serial,
+                          timeoutMessage: "车辆密钥认证超时，请重新连接后重试")
     }
 
     private func send(_ command: UInt8, board: UInt8, index: UInt8 = 0, payload: Data = Data()) throws {
@@ -310,9 +319,34 @@ final class NinebotSession {
         try sendWire(crypto.encrypt(frame.encode()))
     }
 
-    private func deadline(after seconds: Double) {
+    private func sendHandshake(_ command: UInt8, phase expected: Phase,
+                               payload: Data = Data(), timeoutMessage: String) throws {
+        try send(command, board: 0x04, payload: payload)
+        deadline(after: 9, message: timeoutMessage)
+        scheduleHandshakeRetry(command, phase: expected, payload: payload, remaining: 2)
+    }
+
+    private func scheduleHandshakeRetry(_ command: UInt8, phase expected: Phase,
+                                        payload: Data, remaining: Int) {
+        handshakeRetry?.cancel()
+        guard remaining > 0 else { return }
+        let retry = DispatchWorkItem { [weak self] in
+            guard let self, self.phase == expected, self.writeDrained() else { return }
+            do {
+                try self.send(command, board: 0x04, payload: payload)
+                self.scheduleHandshakeRetry(command, phase: expected, payload: payload,
+                                            remaining: remaining - 1)
+            } catch {
+                self.fail(error.localizedDescription)
+            }
+        }
+        handshakeRetry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: retry)
+    }
+
+    private func deadline(after seconds: Double, message: String) {
         timeout?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.fail("九号认证超时，请重新连接后重试") }
+        let work = DispatchWorkItem { [weak self] in self?.fail(message) }
         timeout = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
