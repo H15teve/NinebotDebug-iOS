@@ -3,6 +3,15 @@ import UniformTypeIdentifiers
 
 struct RootView: View {
     @StateObject private var model = AppModel()
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("dismissedReleaseUpdate") private var dismissedRelease = ""
+    @State private var availableUpdate: ReleaseUpdate?
+    @State private var nextUpdateCheck: Date = .distantPast
+
+    private let installedVersion = AppVersion(
+        version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+        build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+    )
     @State private var importingDIS = false
     @State private var importingTFT = false
 
@@ -12,6 +21,10 @@ struct RootView: View {
                 Color.nbBackground.ignoresSafeArea()
                 ScrollView {
                     VStack(spacing: 14) {
+                        if !model.busy, let update = availableUpdate, update.tagName != dismissedRelease,
+                           let version = AppVersion(tag: update.tagName), let url = update.releaseURL {
+                            updateBanner(update, version: version, url: url)
+                        }
                         headerCard
                         connectCard
                         firmwareCard
@@ -98,9 +111,59 @@ struct RootView: View {
         .onAppear {
             model.verifyProfile()
         }
+        .task(id: scenePhase) {
+            guard scenePhase == .active, let installedVersion, Date() >= nextUpdateCheck else { return }
+            do {
+                let update = try await ReleaseUpdate.check(newerThan: installedVersion)
+                try Task.checkCancellation()
+                availableUpdate = update
+                nextUpdateCheck = Date().addingTimeInterval(60 * 60)
+            } catch {
+                if !Task.isCancelled {
+                    nextUpdateCheck = Date().addingTimeInterval(5 * 60)
+                }
+            }
+        }
     }
 
     // MARK: - 顶部
+
+    private func updateBanner(_ update: ReleaseUpdate, version: AppVersion, url: URL) -> some View {
+        Card(padding: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(Color.nbAccent)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("发现新版本 \(version.label)")
+                        .font(.subheadline.weight(.semibold))
+                    if let installedVersion {
+                        Text("当前 \(installedVersion.label)")
+                            .font(.caption)
+                            .foregroundStyle(Color.nbTextDim)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Link("更新", destination: url)
+                    .font(.subheadline.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .foregroundStyle(Color.nbBackground)
+                    .accessibilityHint("打开 GitHub 发布页")
+                Button {
+                    dismissedRelease = update.tagName
+                } label: {
+                    Image(systemName: "xmark")
+                        .foregroundStyle(Color.nbTextDim)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭此版本的更新提醒")
+            }
+        }
+    }
 
     private var headerCard: some View {
         Card {
