@@ -1,39 +1,159 @@
-# NinebotDebug iOS
+# NinebotDebug for iOS（九号调试 · iOS 原生移植）
 
-九号车辆的 iOS 蓝牙诊断工具。当前工程版本为 1.0（Build 6），最低系统要求为 iOS 16.0。
+上游 Android 项目 [EVWD1337/NinebotDebug](https://github.com/EVWD1337/NinebotDebug) 的 iOS 重写版：
+SwiftUI 界面 + CoreBluetooth，协议层（Encryption2 / TEA / IAP）与 Java 版逐函数对应。
+
+> ⚠️ 这是会写车辆固件的工具。刷错板型、写错包或中途断电都可能让仪表无法启动。
+> 请只在自有车辆、可回滚的前提下使用，并遵守当地关于电动自行车限速的法规。
+
+## 目录结构
+
+```
+Sources/
+  NinebotDebugApp.swift          入口
+  AppModel.swift                 状态机、写入流程、两次确认、日志
+  Protocol/
+    Bytes.swift                  hex / 小端 / IAP 校验和 / SHA-256 / MD5
+    NinebotTEA.swift             固件容器 TEA 变体（可离线解密 .bin 校验）
+    NinebotEncryption2.swift     初帧掩码 + 流加密 + 4 字节 MAC
+  BLE/
+    VehicleBLEClient.swift       CoreBluetooth 客户端 + CBCentralManager/Peripheral 委托
+    PairingKeyStore.swift        Keychain 配对密钥
+  Model/
+    VehicleModelCatalog.swift    车型表（按 SN 前四位）
+    FirmwareCatalog.swift        内置固件清单 + SHA-256 白名单
+  UI/
+    RootView.swift               主界面
+    ScanSheet.swift              扫描列表 + 免责声明
+    Theme.swift                  深色主题组件
+Resources/
+  Firmware/*.bin                 13 个推荐固件（与上游一致）
+  Assets.xcassets/AppIcon        1024 图标
+project.yml                      XcodeGen 工程描述
+.github/workflows/ios.yml        macOS 构建 + 产出未签名 IPA
+```
+
+## 一键出包（无需 Mac）
+
+```bash
+cd NinebotDebug-iOS
+./publish.sh <你的 GitHub Token>
+# 可选：./publish.sh <token> my-repo my-account
+```
+
+脚本会：建私有仓库 → 推送 → 等 GitHub Actions（macos-14）构建 → 把
+`NinebotDebug-unsigned.ipa` 下载到 `/var/minis/shared/`。
+失败时会打印失败的步骤名和 run 链接。
+
+Token 权限：
+- Classic PAT：`repo` + `workflow`（要自动建库）
+- Fine-grained：Contents `Read and write`、Actions `Read`，自动建库还需 Administration `Read and write`
+- 用完立刻在 GitHub 撤销。脚本不会回显 token。
 
 ## 构建
 
-准备一台装有 Xcode 和 iOS SDK 的 Mac。仓库已包含 Xcode 工程，可以直接打开。
+本机需要 macOS + Xcode 15+（iOS 16 起支持）：
 
-```sh
-git clone https://github.com/huajiaoshu520/NinebotDebug-iOS.git
-cd NinebotDebug-iOS
-open NinebotDebugIOS.xcodeproj
+```bash
+brew install xcodegen
+xcodegen generate
+open NinebotDebug.xcodeproj
+# 在 Signing & Capabilities 里选择自己的 Team，然后 Run
 ```
 
-- **模拟器**：选择 `NinebotDebugIOS` scheme 和一个 iPhone 模拟器，按 ⌘R。模拟器适合检查构建和界面，车辆蓝牙认证和刷写需要 iPhone 与实车。
-- **iPhone**：在 `NinebotDebugIOS` target 的 **Signing & Capabilities** 中选择自己的 Team。如有签名冲突，换成自己的 Bundle Identifier。连接 iPhone，选择该设备作为运行目标，再按 ⌘R。
-- **归档**：选择 **Any iOS Device (arm64)**，执行 **Product → Archive**，再在 Organizer 中按签名和分发方式导出。
+或者推送到 GitHub，Actions 会自动跑 `macos-14` 构建：
 
-也可以在仓库根目录通过命令行构建模拟器版本：
+- 产物：`Actions → Build unsigned IPA → Artifacts → NinebotDebug-unsigned-ipa`
+- 得到 `NinebotDebug-unsigned.ipa`（**未签名**，不能直接双击安装）
 
-```sh
-xcodebuild -project NinebotDebugIOS.xcodeproj \
-  -scheme NinebotDebugIOS \
-  -configuration Debug \
-  -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath /tmp/NinebotDebugIOS-build \
-  CODE_SIGNING_ALLOWED=NO build
+### 装到 iPhone
+
+未签名 IPA 需要用自己的 Apple ID 重签，任选其一：
+
+| 工具 | 说明 |
+| --- | --- |
+| **Sideloadly**（Win/macOS） | 拖入 IPA，填 Apple ID，自动重签并安装（需要 iPhone 信任开发者证书） |
+| **AltStore / SideStore** | 在手机上自签，免费账号 7 天需续签，最多 3 个 App |
+| **ESign / 轻松签** | 手机上导入 IPA + 证书直接签 |
+| **Xcode 直接 Run** | 有线连接，选自己的 Team，最省事 |
+
+免费 Apple ID 的限制：签名 7 天过期、最多 3 个自签 App、无法使用需要付费账号的 entitlement。
+本 App 只用蓝牙权限，没有特殊 entitlement，免费账号即可。
+
+打包命令（CI 里同样执行）：
+
+```bash
+xcodebuild -project NinebotDebug.xcodeproj -scheme NinebotDebug \
+  -configuration Release -sdk iphoneos -derivedDataPath build \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/NinebotDebug.app Payload/
+zip -qry NinebotDebug-unsigned.ipa Payload
 ```
 
-## 固件资源
+## 与 Android 版的差异
 
-公开源码可以直接构建。Git 仓库未内置四份 DIS 固件。如果你已持有这四份文件，构建前将其放入仓库根目录的 `Firmware/`，保留以下文件名。Xcode 工程会将该目录一起打包。
+| 项目 | Android | iOS 移植 |
+| --- | --- | --- |
+| 扫描过滤 | `ScanRecord` 设备名 + 服务/厂商 ID | 广播 Local Name（缺失时退回 `peripheral.name`），NBNavi 忽略 |
+| 设备标识 | MAC 地址 | `CBPeripheral.identifier`（iOS 不暴露 MAC） |
+| 配对密钥 | SharedPreferences + Android Keystore AES-GCM | Keychain（`WhenUnlockedThisDeviceOnly`），系统层加密 |
+| 写特征 | 优先 WRITE_NO_RESPONSE，250 ms 回调节流 | 优先 `.withoutResponse`，用 `canSendWriteWithoutResponse` + `peripheralIsReady` 背压 |
+| MTU | 手动 requestMtu | iOS 自动协商（BLE 4.2+ 通常 185），单帧 141 B 足够 |
+| 认证 | 每次操作前 `precomm()` | 连接后自动 `precomm()`，登录/配对复用已读身份 |
+| 扫描结束 | 8 秒后弹窗选择 | 8 秒后自动打开设备列表，不自动连接 |
+| 固件校验 | 大小 + SHA-256 常量 | 同样校验，失败直接拒绝写入 |
+| 灯条 | 自定义色轮 | 系统 ColorPicker（相同 142/157 索引与 4 字节 RGBW） |
+| 免责声明 | 启动弹窗 | 全屏声明，必须勾选 |
 
-- `MMAX2_110P_stock.bin`
-- `MMAX2_110P_speed.bin`
-- `MZMIX25_stock.bin`
-- `MZMIX25_speed.bin`
+已实现：Encryption2 认证、临时配对、DIS IAP（原厂/显示解锁/时间电压 V1·V2）、
+TFT IAP、自定义固件导入、断点续传（TFT 协议返回 resumeIndex 时）、status=5 重传、IAP RESET。
+未实现：上游的启动图/全屏动画自定义包（上游本身也已移除）。
 
-固件校验按工程登记的 SHA-256 匹配车型和目标板。Build 6 的 MMAX2 110P 蓝牙认证已观察到失败或超时，实车刷写、恢复和自动重启仍待验证。
+## 协议速查（与代码常量一致）
+
+```
+服务  Nordic  6E400001-B5A3-F393-E0A9-E50E24DCCA9E
+      Ninebot 6E400001-0000-0000-006E-696E65626F74
+TX    6E400002-...   RX 6E400003-...
+
+明文帧  5A A5 <len> 3E <board> <cmd> <index> <data…>
+         wire = 明文 + MAC(4) + counter(2) = len + 13
+
+board   0x01 = DIS，0x23 = TFT
+cmd     7 IAP BEGIN / 8 IAP WRITE / 9 IAP CRC / 10 IAP RESET / 3 WRITE_NR
+IAP CRC = ~sum(bytes)（逐字节求和取反，不是 CRC32）
+分片    DIS/TFT 均 128 字节；TFT 非应答包间隔 10 ms
+初帧    5A A5 00 3E 04 5B 00 → 返回 [6]=savedKey，[7..22]=auth，[23..36]=SN
+配对    0x5D 认证帧 ×3（510 ms 间隔）→ 0x5C 携带 32 B secret → 车辆按键确认
+```
+
+## 固件哈希（内置资源）
+
+| 文件 | SHA-256（前 16 位） |
+| --- | --- |
+| DIS_WMDLB25FKA0960_v601_blueEncrypt.bin | 7b1fe3e991e46bd1 |
+| DIS_WMDLB25FKA0960_v601_speed.bin | 896707acff852ba2 |
+| DIS_..._time_voltage_v1_blueEncrypt.bin | 406b2d3bc67ca731 |
+| DIS_..._time_voltage_v2_index33_blueEncrypt.bin | 9374be930b5c1762 |
+| DIS_..._display_full_v4_time_voltage_v1_blueEncrypt.bin | aa3f4c55aab061a9 |
+| DIS_..._display_full_v4_time_voltage_v2_index33_blueEncrypt.bin | eefcb3c7a4a13f29 |
+| MZ3_30_original.bin / _speed.bin | 05ce8df3… / 120cae28… |
+| MMAX2_110P_stock.bin / _speed.bin | 412b037f… / 0e463517… |
+| MZMIX25_stock.bin / _speed.bin | 10c06f9f… / c0023c8f… |
+| TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin | 6610f143cc2c11b0 |
+
+完整值见 `Sources/Model/FirmwareCatalog.swift`。App 会先校验大小再校验 SHA-256，
+任何一个不符都会拒绝写入（自定义文件除外，只校验 8 字节对齐）。
+
+## 已知限制
+
+- 没有在真车上验证过：协议按 Java 源码逐行移植，密码学部分已用 13 个真实固件
+  离线验证（TEA 解密 + 校验和全部通过），但 BLE 时序只能在实车上确认。
+- iOS 后台 BLE 被系统挂起后连接会断；写入时请保持 App 在前台。
+- 首次扫描需要授予蓝牙权限；若拒绝，需到 设置 › 隐私 › 蓝牙 手动打开。
+- 免费签名 7 天到期后需重新安装（数据会保留在 Keychain，重装后通常仍在）。
+
+## 许可
+
+应用源代码沿用上游 MIT License。Ninebot 名称、协议与固件归其权利人所有，
+固件仅随源码分发、用于自有设备恢复，请勿再分发。

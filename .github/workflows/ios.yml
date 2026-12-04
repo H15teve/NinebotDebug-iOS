@@ -1,0 +1,51 @@
+name: Build unsigned IPA
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (no code signing)
+        run: |
+          xcodebuild \
+            -project NinebotDebug.xcodeproj \
+            -scheme NinebotDebug \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package Payload
+        run: |
+          APP="build/Build/Products/Release-iphoneos/NinebotDebug.app"
+          test -d "$APP"
+          rm -rf Payload NinebotDebug-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry NinebotDebug-unsigned.ipa Payload
+          ls -lh NinebotDebug-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NinebotDebug-unsigned-ipa
+          path: NinebotDebug-unsigned.ipa
+          retention-days: 30
