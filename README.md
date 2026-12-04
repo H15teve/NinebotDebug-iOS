@@ -163,6 +163,6 @@ IAP CRC = ~sum(bytes)（逐字节求和取反，不是 CRC32）
 
 - F2z 110 MAX（广播及身份序列号前缀 `0KDK`）支持 v865 的原厂恢复、显示解锁与 MZ2024 兼容救砖三个 DIS 选项。三份固件均按 Android 上游公告的 SHA-256 校验。
 - DIS 和 TFT 写入分包时按实际传输速率估算剩余时间。最终校验与重启时间不计入估算。
-- F2z TFT v342 固件本体未随本次上游源码发布；本版本未内置该包。iOS 实车刷写仍待验证。
+- F2z TFT 原厂 v342 从上游发布的 Android 2.7.1.a APK 提取。APK 和固件均已按上游公布的 SHA-256 校验。iOS 实车刷写仍待验证。
 
 [Android 上游 2.7.1 发布说明](https://github.com/EVWD1337/NinebotDebug/blob/69d7062/RELEASE_NOTES_v2.7.1.md)

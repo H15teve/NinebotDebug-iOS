@@ -340,10 +340,10 @@ final class AppModel: ObservableObject {
 
     private func validateF2zTarget(for kind: WriteKind, profile: FirmwareProfile) -> Bool {
         let rescue = kind == .disRescue
-        let f2zDIS = profile == .f2z && (kind == .disStock || kind == .disSpeed)
-        if rescue || f2zDIS {
+        let bundledF2z = profile == .f2z && (kind == .disStock || kind == .disSpeed || kind == .tftStock)
+        if rescue || bundledF2z {
             guard profile == .f2z, identity?.serial.uppercased().hasPrefix("0KDK") == true else {
-                alert = AlertState(title: "目标车型不匹配", message: "F2z v865 固件仅用于已认证的 F2z 110 MAX（0KDK）。")
+                alert = AlertState(title: "目标车型不匹配", message: "F2z 内置固件仅用于已认证的 F2z 110 MAX（0KDK）。")
                 return false
             }
         }

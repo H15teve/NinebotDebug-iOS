@@ -12,7 +12,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
 
     var isMzMix: Bool { self == .mzmix2024 || self == .untested }
     var hasVoltageOptions: Bool { isMzMix }
-    var hasTFT: Bool { isMzMix }
+    var hasTFT: Bool { isMzMix || self == .f2z }
 
     var subtitle: String {
         switch self {
@@ -153,6 +153,12 @@ enum FirmwareCatalog {
         size: 1_791_280, label: "TFT 原厂 Z019CYX25E8C8297 v341", thirdParty: false
     )
 
+    static let f2zTFT = FirmwareAsset(
+        fileName: "F2Z_110MAX_TFT_v342.bin",
+        sha256: "65973f1858607d63f0a0f2e98580fcb1f835e1afc5280c5bcfcae788775acfc1",
+        size: 1_791_552, label: "F2z 110 MAX TFT 原厂 v342", thirdParty: false
+    )
+
     // MARK: - 选择
 
     static func stock(for profile: FirmwareProfile) -> FirmwareAsset {
@@ -184,7 +190,8 @@ enum FirmwareCatalog {
     }
 
     static func tft(for profile: FirmwareProfile) -> FirmwareAsset? {
-        profile.hasTFT ? tftStock : nil
+        if profile == .f2z { return f2zTFT }
+        return profile.isMzMix ? tftStock : nil
     }
 
     // MARK: - 读取与校验

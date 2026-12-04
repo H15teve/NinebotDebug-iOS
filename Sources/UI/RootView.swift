@@ -108,7 +108,7 @@ struct RootView: View {
                 HStack {
                     StatusPill(text: connectionLabel, color: connectionColor)
                     Spacer()
-                    Text("v2.6.8 · iOS")
+                    Text("v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-") · iOS")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(Color.nbTextDim)
                 }
