@@ -12,6 +12,7 @@ struct WorkbenchApp: App {
                 .tint(.teal)
                 .onChange(of: phase) { phase in
                     if phase == .background { scanner.stop(); scanner.disconnect() }
+                    if phase == .active { scanner.refreshSystemConnectedDevices() }
                 }
         }
     }
@@ -21,7 +22,13 @@ private struct DeviceList: View {
     @ObservedObject var scanner: Scanner
     @Environment(\.openURL) private var openURL
     private var matches: [NearbyDevice] {
-        scanner.order.compactMap { scanner.devices[$0] }.filter { $0.matches(scanner.query) }
+        let connectedIDs = Set(scanner.systemConnectedIDs)
+        return scanner.order.filter { !connectedIDs.contains($0) }
+            .compactMap { scanner.devices[$0] }.filter { $0.matches(scanner.query) }
+    }
+
+    private var connectedMatches: [NearbyDevice] {
+        scanner.systemConnectedIDs.compactMap { scanner.devices[$0] }.filter { $0.matches(scanner.query) }
     }
     var body: some View {
         NavigationStack {
@@ -32,7 +39,7 @@ private struct DeviceList: View {
                             .font(.title2).foregroundStyle(.teal)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(scanner.status).font(.headline)
-                            Text("已发现 \(scanner.devices.count) 个设备")
+                            Text("已扫描到 \(scanner.order.count) 个设备")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -47,28 +54,28 @@ private struct DeviceList: View {
                         }
                     }.padding(.vertical, 6)
                 }
+                Section("已连接车辆") {
+                    Button {
+                        scanner.refreshSystemConnectedDevices()
+                    } label: {
+                        Label("刷新已连接车辆", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(scanner.state != .poweredOn)
+                    if connectedMatches.isEmpty {
+                        Text(scanner.query.isEmpty ? "没有找到已连接且提供九号 BLE 服务的设备。" : "没有匹配的已连接设备")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(connectedMatches, content: deviceRow)
+                }
                 Section("附近设备") {
                     if matches.isEmpty {
                         Text(scanner.query.isEmpty ? (scanner.scanning ? "正在等待附近设备的广播…" : "在设备附近轻点「扫描」。") : "没有匹配的设备")
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(matches) { device in
-                        NavigationLink(value: device.id) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text(device.displayName).font(.headline).lineLimit(1)
-                                    Spacer()
-                                    if let signal = device.rssi {
-                                        Text("\(signal) dBm").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Text(device.id.uuidString).font(.caption2.monospaced())
-                                    .lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.secondary)
-                            }.padding(.vertical, 3)
-                        }
-                    }
+                    ForEach(matches, content: deviceRow)
                 }
             }
+            .onAppear { scanner.refreshSystemConnectedDevices() }
             .searchable(text: $scanner.query, prompt: "设备名称或 UUID")
             .navigationTitle("蓝牙调试")
             .toolbar {
@@ -80,6 +87,22 @@ private struct DeviceList: View {
                 DeviceDetail(scanner: scanner, id: id)
             }
         }.environment(\.locale, Locale(identifier: "zh_CN"))
+    }
+
+    private func deviceRow(_ device: NearbyDevice) -> some View {
+        NavigationLink(value: device.id) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(device.displayName).font(.headline).lineLimit(1)
+                    Spacer()
+                    if let signal = device.rssi {
+                        Text("\(signal) dBm").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                Text(device.id.uuidString).font(.caption2.monospaced())
+                    .lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.secondary)
+            }.padding(.vertical, 3)
+        }
     }
 }
 
@@ -131,7 +154,8 @@ private struct DeviceDetail: View {
                         Button(scanner.connected ? "断开连接" : "取消连接") { scanner.disconnect() }
                     } else {
                         Button("连接并读取骑行数据") { scanner.connect(id) }
-                            .disabled(device.connectable == false || scanner.state != .poweredOn)
+                            .disabled(scanner.state != .poweredOn
+                                      || (device.connectable == false && !scanner.systemConnectedIDs.contains(id)))
                     }
                     if !scanner.detailStatus.isEmpty {
                         Text(scanner.detailStatus).font(.footnote).foregroundStyle(.secondary)

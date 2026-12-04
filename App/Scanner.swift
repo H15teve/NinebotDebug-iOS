@@ -148,6 +148,7 @@ final class Scanner: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
     @Published var query = ""
     @Published private(set) var devices: [UUID: NearbyDevice] = [:]
     @Published private(set) var order: [UUID] = []
+    @Published private(set) var systemConnectedIDs: [UUID] = []
     @Published private(set) var scanning = false
     @Published private(set) var state: CBManagerState = .unknown
     @Published private(set) var status = "尚未扫描"
@@ -188,6 +189,19 @@ final class Scanner: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         } else if state == .poweredOn { scan() }
     }
 
+    func refreshSystemConnectedDevices() {
+        guard let central, central.state == .poweredOn else { return }
+        let connectedPeripherals = central.retrieveConnectedPeripherals(withServices: [NinebotSession.service])
+        for peripheral in connectedPeripherals {
+            let id = peripheral.identifier
+            if id != activeID { peripherals[id] = peripheral }
+            var device = devices[id] ?? NearbyDevice(id: id)
+            if device.name.isEmpty, let name = peripheral.name { device.name = name }
+            devices[id] = device
+        }
+        systemConnectedIDs = connectedPeripherals.map(\.identifier)
+    }
+
     private func scan() {
         guard let central, central.state == .poweredOn, wantsScan, !scanning else { return }
         central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
@@ -208,6 +222,7 @@ final class Scanner: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         state = central.state
         if state == .poweredOn {
             status = "蓝牙已就绪"
+            refreshSystemConnectedDevices()
             if wantsScan { scan() }
             return
         }
@@ -216,6 +231,7 @@ final class Scanner: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
         peripherals.removeAll()
         devices.removeAll()
         order.removeAll()
+        systemConnectedIDs.removeAll()
         switch state {
         case .unauthorized: status = "请在系统设置中允许蓝牙访问"
         case .poweredOff: status = "请在系统设置中打开蓝牙"
@@ -230,7 +246,7 @@ final class Scanner: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         guard scanning else { return }
         let id = peripheral.identifier
-        if devices[id] == nil { order.append(id) }
+        if devices[id]?.rssi == nil, !order.contains(id) { order.append(id) }
         peripherals[id] = peripheral
         var item = devices[id] ?? NearbyDevice(id: id)
         item.update(advertisementData, fallbackName: peripheral.name, signal: RSSI.intValue)
@@ -239,7 +255,7 @@ final class Scanner: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
 
     func connect(_ id: UUID) {
         guard activeID == nil, let peripheral = peripherals[id], state == .poweredOn else { return }
-        guard peripheral.state == .disconnected else {
+        guard peripheral.state == .disconnected || peripheral.state == .connected else {
             detailStatus = "连接状态正在更新，请稍后重试"
             return
         }
