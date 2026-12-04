@@ -1,0 +1,23 @@
+name: Upload Build 6 firmware assets
+on:
+  push:
+    branches: [build6-firmware]
+    paths: [.github/workflows/upload-build6-assets.yml]
+permissions:
+  contents: write
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upload verified firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check <<'EOF'
+          0e463517e5e06d547525681e459807b21bc81496dd5c38d7d322e5e330a82641  MMAX2_110P_speed.bin
+          412b037f2ddc043316cfb90625535be7cca685c630ff4b65d0d29f38c536d28c  MMAX2_110P_stock.bin
+          c0023c8fbddc0ad9cc258203511becc8228633adf437f8a322c0b1369bc519bc  MZMIX25_speed.bin
+          10c06f9fb2fafeeefa9d6b5b5f2a23a571afa5b0392d961de9343c7299b835fe  MZMIX25_stock.bin
+          EOF
+          gh release upload v1.0-build6 MMAX2_110P_speed.bin MMAX2_110P_stock.bin MZMIX25_speed.bin MZMIX25_stock.bin
