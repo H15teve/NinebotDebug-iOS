@@ -414,7 +414,7 @@ struct RootView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(FirmwareProfile.allCases) { profile in
-                            let available = model.compatibleProfiles.contains(profile)
+                            let available = model.canBrowseProfile(profile)
                             Chip(
                                 title: profile.rawValue,
                                 subtitle: profile.subtitle,
@@ -429,14 +429,14 @@ struct RootView: View {
                     .padding(.vertical, 2)
                 }
 
-                if model.compatibleProfiles.isEmpty {
-                    Text(model.identity == nil ? "等待读取车辆身份" : "当前车辆没有匹配的固件")
+                if !model.authenticated || model.compatibleProfiles.isEmpty {
+                    Text(model.authenticated ? "当前车辆没有匹配的固件" : "可浏览所有固件，完成车辆认证后才能写入")
                         .font(.footnote)
                         .foregroundStyle(Color.nbTextDim)
                 }
 
                 VStack(spacing: 7) {
-                    ForEach(model.compatibleProfiles.isEmpty ? [] : firmwareRows, id: \.fileName) { asset in
+                    ForEach(model.canBrowseProfile(model.profile) ? firmwareRows : [], id: \.fileName) { asset in
                         HStack(spacing: 8) {
                             Circle()
                                 .fill(checkColor(asset).opacity(0.9))

@@ -112,7 +112,7 @@ final class AppModel: ObservableObject {
         client.onLog = { [weak self] text in self?.appendLog(text) }
         client.onIdentity = { [weak self] identity in self?.handleIdentity(identity) }
         client.onAuthenticated = { [weak self] in
-            self?.authenticated = true
+            self?.finishAuthentication()
             self?.appendLog("[AUTH] Encryption2 认证成功")
         }
         client.onDisconnected = { [weak self] reason in
@@ -227,9 +227,7 @@ final class AppModel: ObservableObject {
         if let model = VehicleModelCatalog.displayName(identity.serial) {
             deviceTitle = model
         }
-        if let target = compatibleProfiles.first, !compatibleProfiles.contains(profile) {
-            selectProfile(target)
-        }
+        if authenticated { matchAuthenticatedProfile() }
         appendLog("[ID] SN=\(identity.serial) savedKey=\(identity.savedKey) auth=\(Hex.string(Data(identity.authParameter)))")
         status = identity.savedKey ? "已读取车辆身份，可使用已保存密钥登录" : "已读取车辆身份，需要临时配对"
         if identity.savedKey, hasSavedKey {
@@ -242,14 +240,33 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func canBrowseProfile(_ target: FirmwareProfile) -> Bool {
+        !authenticated || compatibleProfiles.contains(target)
+    }
+
     func selectProfile(_ target: FirmwareProfile) {
-        guard !busy, target != profile, compatibleProfiles.contains(target) else { return }
+        guard !busy, canBrowseProfile(target) else { return }
+        applyProfile(target)
+    }
+
+    private func finishAuthentication() {
+        authenticated = true
+        matchAuthenticatedProfile()
+    }
+
+    private func matchAuthenticatedProfile() {
+        if let target = compatibleProfiles.first, !compatibleProfiles.contains(profile) {
+            applyProfile(target)
+        }
+    }
+
+    private func applyProfile(_ target: FirmwareProfile) {
+        guard target != profile else { return }
         profile = target
         customDIS = nil
         customTFT = nil
         persistProfile()
         verifyProfile()
-        appendLog("[MODEL] 已根据车辆身份匹配固件：\(target.rawValue)")
     }
 
     // MARK: - 认证
@@ -264,7 +281,7 @@ final class AppModel: ObservableObject {
         Task {
             do {
                 try await client.login(key: key)
-                authenticated = true
+                finishAuthentication()
                 status = "认证成功，可以执行固件操作"
                 appendLog("[AUTH] 使用本机密钥完成认证")
             } catch {
@@ -304,7 +321,7 @@ final class AppModel: ObservableObject {
                 let key = try await client.pair()
                 keyStore.save(key, for: device)
                 hasSavedKey = true
-                authenticated = true
+                finishAuthentication()
                 status = "配对成功，密钥已保存到 Keychain"
                 appendLog("[PAIR] 临时配对成功，密钥已写入 Keychain")
                 alert = AlertState(title: "配对成功", message: "车辆密钥已保存。下次连接会自动使用本机密钥认证。")
@@ -334,6 +351,7 @@ final class AppModel: ObservableObject {
     }
 
     func verifyProfile() {
+        let requestedProfile = profile
         let assets = [
             FirmwareCatalog.stock(for: profile),
             FirmwareCatalog.speed(for: profile),
@@ -357,6 +375,7 @@ final class AppModel: ObservableObject {
                 }
                 return output
             }.value
+            guard self.profile == requestedProfile else { return }
             self.checks = results
         }
     }
