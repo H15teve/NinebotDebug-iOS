@@ -68,7 +68,7 @@ final class AppModel: ObservableObject {
     @Published var hasSavedKey = false
     @Published var lastDeviceID: UUID?
     @Published var lastDeviceName = ""
-    @Published var profile: FirmwareProfile = .untested
+    @Published private(set) var profile: FirmwareProfile = .untested
 
     // 固件
     @Published var customDIS: CustomFirmware?
@@ -98,6 +98,12 @@ final class AppModel: ObservableObject {
     private let keyStore = PairingKeyStore()
     private var connectedDeviceID: UUID?
 
+    private var firmwareSession = UUID()
+    var compatibleProfiles: [FirmwareProfile] {
+        guard connected else { return [] }
+        return VehicleModelCatalog.compatibleFirmwareProfiles(for: identity?.serial)
+    }
+
     private let disclaimerKey = "ninebot.disclaimer.accepted.v1"
 
     init() {
@@ -110,9 +116,7 @@ final class AppModel: ObservableObject {
             self?.appendLog("[AUTH] Encryption2 认证成功")
         }
         client.onDisconnected = { [weak self] reason in
-            self?.connected = false
-            self?.authenticated = false
-            self?.identity = nil
+            self?.resetFirmwareSession()
             self?.status = reason
             self?.deviceMeta = "连接已断开"
             self?.appendLog("[BLE] \(reason)")
@@ -172,6 +176,7 @@ final class AppModel: ObservableObject {
             return
         }
         showScanSheet = false
+        resetFirmwareSession()
         connectedDeviceID = id
         deviceTitle = VehicleModelCatalog.displayName(lastDeviceName) ?? lastDeviceName
         deviceMeta = "\(lastDeviceName) · 正在直连"
@@ -182,6 +187,7 @@ final class AppModel: ObservableObject {
 
     func connect(_ hit: ScanHit) {
         showScanSheet = false
+        resetFirmwareSession()
         connectedDeviceID = hit.id
         lastDeviceID = hit.id
         lastDeviceName = hit.name
@@ -196,13 +202,21 @@ final class AppModel: ObservableObject {
 
     func disconnect() {
         client.disconnect()
+        resetFirmwareSession()
+        deviceTitle = "未连接"
+        deviceMeta = "点击「扫描车辆」查找附近的九号仪表"
+        status = "已断开"
+    }
+
+    private func resetFirmwareSession() {
+        firmwareSession = UUID()
         connected = false
         authenticated = false
         identity = nil
         hasSavedKey = false
-        deviceTitle = "未连接"
-        deviceMeta = "点击「扫描车辆」查找附近的九号仪表"
-        status = "已断开"
+        customDIS = nil
+        customTFT = nil
+        confirm = nil
     }
 
     private func handleIdentity(_ identity: VehicleIdentity) {
@@ -213,7 +227,9 @@ final class AppModel: ObservableObject {
         if let model = VehicleModelCatalog.displayName(identity.serial) {
             deviceTitle = model
         }
-        autoSelectProfile(for: identity.serial)
+        if let target = compatibleProfiles.first, !compatibleProfiles.contains(profile) {
+            selectProfile(target)
+        }
         appendLog("[ID] SN=\(identity.serial) savedKey=\(identity.savedKey) auth=\(Hex.string(Data(identity.authParameter)))")
         status = identity.savedKey ? "已读取车辆身份，可使用已保存密钥登录" : "已读取车辆身份，需要临时配对"
         if identity.savedKey, hasSavedKey {
@@ -226,22 +242,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func autoSelectProfile(for serial: String) {
-        let code = String(serial.prefix(4)).uppercased()
-        let target: FirmwareProfile?
-        switch code {
-        case "0WDA": target = .untested
-        case "4LDA", "4LDB": target = .mz3_30
-        case "2PDE": target = .mzmix25
-        case "1RDA", "1RDF": target = .mmax2
-        case "0KDK": target = .f2z110
-        default: target = nil
-        }
-        if let target, target != profile {
-            profile = target
-            persistProfile()
-            appendLog("[MODEL] 根据 SN 前缀 \(code) 自动切换方案：\(target.rawValue)")
-        }
+    func selectProfile(_ target: FirmwareProfile) {
+        guard !busy, target != profile, compatibleProfiles.contains(target) else { return }
+        profile = target
+        customDIS = nil
+        customTFT = nil
+        persistProfile()
+        verifyProfile()
+        appendLog("[MODEL] 已根据车辆身份匹配固件：\(target.rawValue)")
     }
 
     // MARK: - 认证
@@ -367,7 +375,11 @@ final class AppModel: ObservableObject {
         }
         guard !busy else { return }
         let selectedProfile = profile
-        let selectedDevice = connectedDeviceID
+        let selectedSession = firmwareSession
+        guard compatibleProfiles.contains(selectedProfile) else {
+            alert = AlertState(title: "没有匹配的固件", message: "请先连接车辆并读取可匹配的车辆身份。")
+            return
+        }
         guard validateF2zTarget(for: kind, profile: selectedProfile) else { return }
         let request = kind.describe(profile: selectedProfile,
                                     customDIS: customDIS,
@@ -381,12 +393,14 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 self.confirm = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    guard self.firmwareSession == selectedSession, self.profile == selectedProfile,
+                          self.compatibleProfiles.contains(selectedProfile), self.authenticated, !self.busy else { return }
                     self.confirm = ConfirmState(
                         title: "二次确认",
                         message: "写入前请确认目标车型为【\(selectedProfile.rawValue)】，车辆电量充足且不要断电。写错板型或断电可能导致仪表无法启动。",
                         confirmLabel: "确认写入",
                         destructive: true,
-                        onConfirm: { [weak self] in self?.executeWrite(kind, profile: selectedProfile, device: selectedDevice) }
+                        onConfirm: { [weak self] in self?.executeWrite(kind, profile: selectedProfile, session: selectedSession) }
                     )
                 }
             }
@@ -409,8 +423,9 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    private func executeWrite(_ kind: WriteKind, profile: FirmwareProfile, device: UUID?) {
-        guard !busy, authenticated, device == connectedDeviceID,
+    private func executeWrite(_ kind: WriteKind, profile: FirmwareProfile, session: UUID) {
+        guard !busy, authenticated, selfTestOK == true, session == firmwareSession,
+              profile == self.profile, compatibleProfiles.contains(profile),
               validateF2zTarget(for: kind, profile: profile) else { return }
         busy = true
         progress = 0

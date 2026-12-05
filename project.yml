@@ -4,13 +4,14 @@ options:
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
+  developmentLanguage: zh-Hans
   groupSortPosition: top
 
 settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "2.7.9"
-    CURRENT_PROJECT_VERSION: "57"
+    CURRENT_PROJECT_VERSION: "58"
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     SWIFT_STRICT_CONCURRENCY: minimal
 
@@ -22,6 +23,10 @@ targets:
     sources:
       - path: Sources
       - path: Resources/Assets.xcassets
+      - path: Resources/zh-Hans.lproj
+        buildPhase: resources
+      - path: Resources/en.lproj
+        buildPhase: resources
       - path: Resources/Firmware
         type: folder
         buildPhase: resources
@@ -38,9 +43,11 @@ targets:
       path: Resources/Info.plist
       properties:
         CFBundleDisplayName: 九号调试
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations: [zh-Hans, en]
         CFBundleName: NinebotDebug
         CFBundleShortVersionString: "2.7.9"
-        CFBundleVersion: "57"
+        CFBundleVersion: "58"
         LSRequiresIPhoneOS: true
         NSBluetoothAlwaysUsageDescription: 需要蓝牙来扫描并连接九号电动车仪表，完成认证与固件写入。
         NSBluetoothPeripheralUsageDescription: 需要蓝牙来连接九号电动车仪表。
