@@ -136,7 +136,7 @@ final class AppModel: ObservableObject {
             appearance = mode
         }
         if let saved = UserDefaults.standard.string(forKey: "ninebot.profile"),
-           let value = FirmwareProfile(rawValue: saved) {
+           let value = FirmwareProfile(rawValue: saved == "F2z 110 MAX" ? "F2z 110" : saved) {
             profile = value
         }
         if let saved = UserDefaults.standard.string(forKey: "ninebot.lastDeviceID"),
@@ -234,7 +234,7 @@ final class AppModel: ObservableObject {
         case "4LDA", "4LDB": target = .mz3_30
         case "2PDE": target = .mzmix25
         case "1RDA", "1RDF": target = .mmax2
-        case "0KDK": target = .f2z110max
+        case "0KDK": target = .f2z110
         default: target = nil
         }
         if let target, target != profile {
@@ -390,11 +390,15 @@ final class AppModel: ObservableObject {
     }
 
     private func validateF2zTarget(for kind: WriteKind, profile: FirmwareProfile) -> Bool {
+        if profile == .f2z110max2401 && (kind == .disStock || kind == .disSpeed) {
+            alert = AlertState(title: "尚无法核对车型", message: "F2z 110 Max DIS 2401 目前仅供校验和比较。上游尚未提供独立的车型序列号前缀。")
+            return false
+        }
         let rescue = kind == .disRescue
-        let bundledF2z = profile == .f2z110max && (kind == .disStock || kind == .disSpeed || kind == .tftStock)
+        let bundledF2z = profile == .f2z110 && (kind == .disStock || kind == .disSpeed || kind == .tftStock)
         if rescue || bundledF2z {
-            guard profile == .f2z110max, identity?.serial.uppercased().hasPrefix("0KDK") == true else {
-                alert = AlertState(title: "目标车型不匹配", message: "F2z 内置固件仅用于已认证的 F2z 110 MAX（0KDK）。")
+            guard profile == .f2z110, identity?.serial.uppercased().hasPrefix("0KDK") == true else {
+                alert = AlertState(title: "目标车型不匹配", message: "F2z 内置固件仅用于已认证的 F2z 110（0KDK）。")
                 return false
             }
         }

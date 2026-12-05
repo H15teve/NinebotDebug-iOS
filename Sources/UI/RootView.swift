@@ -46,7 +46,7 @@ struct RootView: View {
             }
             .navigationTitle("九号调试")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Color.nbBackground, for: .navigationBar)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .alert(item: $model.alert) { state in
                 Alert(title: Text(state.title), message: Text(state.message), dismissButton: .default(Text("好")))
             }
@@ -404,7 +404,7 @@ struct RootView: View {
                     title: "恢复原厂固件",
                     subtitle: FirmwareCatalog.stock(for: model.profile).fileName,
                     icon: "arrow.down.doc",
-                    enabled: canWrite
+                    enabled: canWrite && model.profile != .f2z110max2401
                 ) { model.requestWrite(.disStock) }
 
                 ActionButton(
@@ -414,10 +414,16 @@ struct RootView: View {
                         : "只解除速度显示上限，不含时间电压/灯条修改",
                     icon: "speedometer",
                     style: .danger,
-                    enabled: canWrite
+                    enabled: canWrite && model.profile != .f2z110max2401
                 ) { model.requestWrite(.disSpeed) }
 
-                if model.profile == .f2z110max {
+                if model.profile == .f2z110max2401 {
+                    Text("DIS 2401 目前仅供校验和比较。上游尚未提供独立的车型序列号前缀。")
+                        .font(.footnote)
+                        .foregroundStyle(Color.nbTextDim)
+                }
+
+                if model.profile == .f2z110 {
                     ActionButton(
                         title: "写入 F2Z 救砖固件",
                         subtitle: "MZ2024 兼容层 · 仅用于被引导层拒绝 raw F2ZVCU 时",

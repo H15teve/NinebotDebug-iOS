@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "2.7.1"
-    CURRENT_PROJECT_VERSION: "55"
+    MARKETING_VERSION: "2.7.9"
+    CURRENT_PROJECT_VERSION: "56"
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     SWIFT_STRICT_CONCURRENCY: minimal
 
@@ -39,8 +39,8 @@ targets:
       properties:
         CFBundleDisplayName: 九号调试
         CFBundleName: NinebotDebug
-        CFBundleShortVersionString: "2.7.1"
-        CFBundleVersion: "55"
+        CFBundleShortVersionString: "2.7.9"
+        CFBundleVersion: "56"
         LSRequiresIPhoneOS: true
         NSBluetoothAlwaysUsageDescription: 需要蓝牙来扫描并连接九号电动车仪表，完成认证与固件写入。
         NSBluetoothPeripheralUsageDescription: 需要蓝牙来连接九号电动车仪表。
@@ -51,8 +51,7 @@ targets:
         UIRequiredDeviceCapabilities:
           - bluetooth-le
         UIApplicationSupportsIndirectInputEvents: true
-        UIStatusBarStyle: UIStatusBarStyleLightContent
-        UIViewControllerBasedStatusBarAppearance: false
+        UIViewControllerBasedStatusBarAppearance: true
 
 schemes:
   NinebotDebug:
