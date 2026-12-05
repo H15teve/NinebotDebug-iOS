@@ -16,6 +16,7 @@ struct RootView: View {
     @State private var importingTFT = false
     @State private var showLog = false
     @State private var showHashes = false
+    @State private var showDiff = false
 
     var body: some View {
         NavigationStack {
@@ -46,25 +47,27 @@ struct RootView: View {
             .navigationTitle("九号调试")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.nbBackground, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             .alert(item: $model.alert) { state in
                 Alert(title: Text(state.title), message: Text(state.message), dismissButton: .default(Text("好")))
             }
         }
         .tint(.nbAccent)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.appearance.colorScheme)
         .sheet(isPresented: $model.showScanSheet) {
             ScanSheet(model: model)
         }
         .sheet(isPresented: $showHashes) {
             FirmwareHashSheet(model: model)
         }
+        .sheet(isPresented: $showDiff) {
+            FirmwareDiffSheet(model: model)
+        }
         .fullScreenCover(isPresented: $model.showDisclaimer) {
-            DisclaimerView {
-                model.acceptDisclaimer()
-            } onCancel: {
-                model.showDisclaimer = false
-            }
+            DisclaimerView(
+                onAccept: { model.acceptDisclaimer() },
+                onCancel: { model.showDisclaimer = false },
+                colorScheme: model.appearance.colorScheme
+            )
         }
         .alert(item: $model.confirm) { state in
             Alert(
@@ -129,7 +132,7 @@ struct RootView: View {
                 Link("更新", destination: url)
                     .font(.subheadline.weight(.semibold))
                     .buttonStyle(.borderedProminent)
-                    .foregroundStyle(Color.nbBackground)
+                    .foregroundStyle(Color.nbOnAccent)
                     .accessibilityHint("打开 GitHub 发布页")
                 Button {
                     dismissedRelease = update.tagName
@@ -190,7 +193,7 @@ struct RootView: View {
                         .padding(.top, 5)
                     Text(model.status)
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(Color.white.opacity(0.72))
+                        .foregroundStyle(Color.nbText.opacity(0.72))
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -206,7 +209,7 @@ struct RootView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.nbAccent)
-                    .foregroundStyle(.black)
+                    .foregroundStyle(Color.nbOnAccent)
                     .disabled(model.scanning)
 
                     Button {
@@ -349,7 +352,7 @@ struct RootView: View {
                                 .frame(width: 5, height: 5)
                             Text(asset.label)
                                 .font(.system(size: 11))
-                                .foregroundStyle(Color.white.opacity(0.82))
+                                .foregroundStyle(Color.nbText.opacity(0.82))
                             Spacer(minLength: 6)
                             Text(checkText(asset))
                                 .font(.system(size: 9, design: .monospaced))
@@ -361,6 +364,7 @@ struct RootView: View {
 
                 HStack(spacing: 14) {
                     InlineAction(title: "查看固件哈希", icon: "number") { showHashes = true }
+                    InlineAction(title: "固件对比", icon: "arrow.left.arrow.right") { showDiff = true }
                     InlineAction(title: "重新校验", icon: "checkmark.shield") { model.verifyProfile() }
                     Spacer()
                 }
@@ -527,7 +531,7 @@ struct RootView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .buttonStyle(.borderedProminent)
                         .tint(.nbAccent)
-                        .foregroundStyle(.black)
+                        .foregroundStyle(Color.nbOnAccent)
                         .disabled(!model.authenticated)
                 }
 
@@ -598,7 +602,7 @@ struct RootView: View {
                     .tint(.nbAccent)
                 Text(model.stage)
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.7))
+                    .foregroundStyle(Color.nbText.opacity(0.7))
             }
         }
     }
@@ -622,7 +626,7 @@ struct RootView: View {
                                 ForEach(model.logLines.indices, id: \.self) { index in
                                     Text(model.logLines[index])
                                         .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(Color.white.opacity(0.7))
+                                        .foregroundStyle(Color.nbText.opacity(0.7))
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .id(index)
                                 }
@@ -655,6 +659,23 @@ struct RootView: View {
         Card {
             VStack(alignment: .leading, spacing: 10) {
                 SectionTitle(text: "关于", trailing: "2.7.1")
+
+                HStack(spacing: 10) {
+                    Text("外观")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.nbTextDim)
+                    Picker("外观", selection: Binding(
+                        get: { model.appearance },
+                        set: { model.appearance = $0; model.persistAppearance() }
+                    )) {
+                        ForEach(AppearanceMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 170)
+                    Spacer()
+                }
 
                 HStack(spacing: 10) {
                     InlineAction(title: "协议自检", icon: "checkmark.seal") { model.runSelfTest() }
@@ -740,7 +761,7 @@ struct FirmwareHashSheet: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(asset.label)
                                 .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Color.nbText)
                             Text(asset.fileName)
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(Color.nbTextDim)
@@ -766,6 +787,102 @@ struct FirmwareHashSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.appearance.colorScheme)
+    }
+}
+
+
+// MARK: - 固件对比
+
+struct FirmwareDiffSheet: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var comparisons: [FirmwareDiff.Comparison] = []
+    @State private var loading = true
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.nbBackground.ignoresSafeArea()
+                if loading {
+                    VStack(spacing: 10) {
+                        ProgressView().tint(.nbAccent)
+                        Text("正在解密并逐字节对比…")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Color.nbTextDim)
+                    }
+                } else {
+                    List {
+                        Section {
+                            Text("基线：\(FirmwareCatalog.stock(for: model.profile).fileName)")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(Color.nbTextDim)
+                            Text("对比在手机本地完成：先用 TEA 解密，再逐字节比较，不上传任何数据。")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Color.nbTextDim)
+                        }
+                        .listRowBackground(Color.nbCard)
+
+                        ForEach(comparisons) { item in
+                            DisclosureGroup {
+                                if item.samples.isEmpty {
+                                    Text(item.failed ? "无法对比" : "无差异样本")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(Color.nbTextDim)
+                                } else {
+                                    ForEach(item.samples) { sample in
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(String(format: "偏移 0x%05X", sample.offset))
+                                                .font(.system(size: 9, design: .monospaced))
+                                                .foregroundStyle(Color.nbWarn)
+                                            Text("基线  \(sample.baseHex)")
+                                                .font(.system(size: 9, design: .monospaced))
+                                                .foregroundStyle(Color.nbTextDim)
+                                            Text("变体  \(sample.variantHex)")
+                                                .font(.system(size: 9, design: .monospaced))
+                                                .foregroundStyle(Color.nbAccent)
+                                        }
+                                        .padding(.vertical, 2)
+                                    }
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(item.title)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(Color.nbText)
+                                    Text(item.variantName)
+                                        .font(.system(size: 9, design: .monospaced))
+                                        .foregroundStyle(Color.nbTextDim)
+                                    Text(item.summary)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(item.failed ? Color.nbDanger : Color.nbAccent.opacity(0.9))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .padding(.vertical, 3)
+                            }
+                            .listRowBackground(Color.nbCard)
+                        }
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                }
+            }
+            .navigationTitle("固件对比")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .task {
+                let profile = model.profile
+                let result = await Task.detached(priority: .userInitiated) {
+                    FirmwareDiff.compareAll(profile: profile)
+                }.value
+                comparisons = result
+                loading = false
+            }
+        }
+        .preferredColorScheme(model.appearance.colorScheme)
     }
 }

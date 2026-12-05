@@ -19,6 +19,28 @@ struct ConfirmState: Identifiable {
     let onConfirm: () -> Void
 }
 
+enum AppearanceMode: String, CaseIterable, Identifiable {
+    case light, dark, system
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .light: return "浅色"
+        case .dark: return "深色"
+        case .system: return "系统"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .light: return .light
+        case .dark: return .dark
+        case .system: return nil
+        }
+    }
+}
+
 struct AlertState: Identifiable {
     let id = UUID()
     let title: String
@@ -64,6 +86,7 @@ final class AppModel: ObservableObject {
     @Published var lastRGB = Color(red: 1.0, green: 0.25, blue: 0.63)
     @Published var rgbForceWhiteChannel = true
     @Published var rgbUseResponseWrite = true
+    @Published var appearance: AppearanceMode = .light
     @Published var selfTestLines: [String] = []
     private var otaStartedAt = Date()
     private var otaLastAt: Date?
@@ -107,6 +130,10 @@ final class AppModel: ObservableObject {
             if state == .poweredOn, !(self?.scanning ?? false) {
                 self?.status = "蓝牙已就绪，可以扫描车辆"
             }
+        }
+        if let saved = UserDefaults.standard.string(forKey: "ninebot.appearance"),
+           let mode = AppearanceMode(rawValue: saved) {
+            appearance = mode
         }
         if let saved = UserDefaults.standard.string(forKey: "ninebot.profile"),
            let value = FirmwareProfile(rawValue: saved) {
@@ -285,6 +312,10 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: - 固件
+
+    func persistAppearance() {
+        UserDefaults.standard.set(appearance.rawValue, forKey: "ninebot.appearance")
+    }
 
     func persistProfile() {
         UserDefaults.standard.set(profile.rawValue, forKey: "ninebot.profile")

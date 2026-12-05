@@ -65,7 +65,7 @@ struct ScanSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.nbAccent)
-                    .foregroundStyle(.black)
+                    .foregroundStyle(Color.nbOnAccent)
                     .disabled(model.scanning)
                     .padding(16)
                 }
@@ -81,7 +81,7 @@ struct ScanSheet: View {
                 if model.hits.isEmpty { model.startScan() }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.appearance.colorScheme)
     }
 
     private var displayHits: [ScanHit] {
@@ -106,11 +106,11 @@ struct ScanSheet: View {
                 if let label = hit.modelLabel {
                     Text(label)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.nbText)
                 }
                 Text(hit.name.isEmpty ? "(未命名)" : hit.name)
                     .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(hit.modelLabel == nil ? Color.white : Color.nbTextDim)
+                    .foregroundStyle(hit.modelLabel == nil ? Color.nbText : Color.nbTextDim)
                 Text("\(hit.rssi) dBm · \(hit.shortIdentifier)")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(Color.nbTextDim)
@@ -127,6 +127,7 @@ struct ScanSheet: View {
 struct DisclaimerView: View {
     let onAccept: () -> Void
     let onCancel: () -> Void
+    var colorScheme: ColorScheme? = nil
     @State private var checked = false
 
     var body: some View {
@@ -162,7 +163,7 @@ struct DisclaimerView: View {
                             .foregroundStyle(checked ? Color.nbAccent : Color.nbTextDim)
                         Text("我已阅读并理解上述风险，确认在自有车辆上操作")
                             .font(.system(size: 12))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.nbText)
                             .multilineTextAlignment(.leading)
                     }
                 }
@@ -178,7 +179,7 @@ struct DisclaimerView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.nbAccent)
-                .foregroundStyle(.black)
+                .foregroundStyle(Color.nbOnAccent)
                 .disabled(!checked)
 
                 Button("退出") { onCancel() }
@@ -189,6 +190,7 @@ struct DisclaimerView: View {
             }
             .padding(.horizontal, 22)
         }
+        .preferredColorScheme(colorScheme)
     }
 
     private func bullet(_ text: String) -> some View {
@@ -196,7 +198,7 @@ struct DisclaimerView: View {
             Circle().fill(Color.nbWarn).frame(width: 5, height: 5).padding(.top, 6)
             Text(text)
                 .font(.system(size: 12))
-                .foregroundStyle(Color.white.opacity(0.8))
+                .foregroundStyle(Color.nbText.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

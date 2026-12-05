@@ -1,14 +1,33 @@
 import SwiftUI
+import UIKit
+
+private func hexColor(_ hex: UInt32) -> UIColor {
+    UIColor(
+        red: CGFloat((hex >> 16) & 0xFF) / 255,
+        green: CGFloat((hex >> 8) & 0xFF) / 255,
+        blue: CGFloat(hex & 0xFF) / 255,
+        alpha: 1
+    )
+}
+
+private func dyn(_ light: UInt32, _ dark: UInt32) -> Color {
+    Color(UIColor { trait in
+        trait.userInterfaceStyle == .dark ? hexColor(dark) : hexColor(light)
+    })
+}
 
 extension Color {
-    static let nbBackground = Color(red: 0.016, green: 0.024, blue: 0.039)
-    static let nbCard = Color(red: 0.047, green: 0.063, blue: 0.09)
-    static let nbCardDeep = Color(red: 0.031, green: 0.043, blue: 0.063)
-    static let nbStroke = Color(red: 0.11, green: 0.14, blue: 0.19)
-    static let nbAccent = Color(red: 0.22, green: 0.95, blue: 0.63)
-    static let nbWarn = Color(red: 1.0, green: 0.71, blue: 0.25)
-    static let nbDanger = Color(red: 1.0, green: 0.35, blue: 0.37)
-    static let nbTextDim = Color(red: 0.55, green: 0.61, blue: 0.68)
+    static let nbBackground = dyn(0xF4F6F9, 0x05070A)
+    static let nbBackgroundTop = dyn(0xFFFFFF, 0x0C1622)
+    static let nbCard = dyn(0xFFFFFF, 0x0C1018)
+    static let nbCardDeep = dyn(0xEEF2F7, 0x080B11)
+    static let nbStroke = dyn(0xDCE3EC, 0x1C2532)
+    static let nbAccent = dyn(0x0B8F52, 0x35F0A3)
+    static let nbOnAccent = dyn(0xFFFFFF, 0x000000)
+    static let nbText = dyn(0x10151C, 0xFFFFFF)
+    static let nbTextDim = dyn(0x5F6B7A, 0x8B93A0)
+    static let nbWarn = dyn(0xA65A00, 0xFFB340)
+    static let nbDanger = dyn(0xC62828, 0xFF5A5F)
 }
 
 struct Card<Content: View>: View {
@@ -25,11 +44,12 @@ struct Card<Content: View>: View {
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .fill(Color.nbCard)
+                    .shadow(color: Color.black.opacity(0.06), radius: 14, x: 0, y: 6)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .stroke(Color.nbStroke, lineWidth: 1)
             )
     }
@@ -42,14 +62,14 @@ struct SectionTitle: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             Text(text)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .tracking(1.2)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .tracking(1.4)
                 .foregroundStyle(Color.nbTextDim)
             Spacer()
             if let trailing {
                 Text(trailing)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Color.nbTextDim.opacity(0.8))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(Color.nbTextDim.opacity(0.85))
             }
         }
     }
@@ -78,8 +98,8 @@ struct ActionButton: View {
                         .font(.system(size: 15, weight: .semibold))
                     if let subtitle {
                         Text(subtitle)
-                            .font(.system(size: 11))
-                            .foregroundStyle(foreground.opacity(0.65))
+                            .font(.system(size: 10))
+                            .foregroundStyle(foreground.opacity(0.6))
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                     }
@@ -87,38 +107,39 @@ struct ActionButton: View {
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .bold))
-                    .opacity(0.35)
+                    .opacity(0.3)
             }
             .foregroundStyle(foreground)
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .fill(background)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .stroke(border, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
-        .opacity(enabled ? 1 : 0.4)
+        .opacity(enabled ? 1 : 0.38)
         .disabled(!enabled)
     }
 
     private var foreground: Color {
         switch style {
-        case .primary: return .black
+        case .primary: return .nbOnAccent
         case .danger: return .nbDanger
-        default: return .white
+        case .ghost: return .nbTextDim
+        default: return .nbText
         }
     }
 
     private var background: Color {
         switch style {
         case .primary: return .nbAccent
-        case .danger: return Color.nbDanger.opacity(0.12)
+        case .danger: return Color.nbDanger.opacity(0.10)
         case .ghost: return .clear
         default: return Color.nbCardDeep
         }
@@ -127,7 +148,7 @@ struct ActionButton: View {
     private var border: Color {
         switch style {
         case .primary: return .clear
-        case .danger: return Color.nbDanger.opacity(0.35)
+        case .danger: return Color.nbDanger.opacity(0.30)
         case .ghost: return .clear
         default: return Color.nbStroke
         }
@@ -148,7 +169,7 @@ struct StatusPill: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(Capsule().fill(color.opacity(0.12)))
-        .overlay(Capsule().stroke(color.opacity(0.3), lineWidth: 1))
+        .overlay(Capsule().stroke(color.opacity(0.28), lineWidth: 1))
     }
 }
 
@@ -156,12 +177,12 @@ struct GradientBackground: View {
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [Color(red: 0.043, green: 0.063, blue: 0.094), Color.nbBackground],
+                colors: [Color.nbBackgroundTop, Color.nbBackground],
                 startPoint: .top,
                 endPoint: .bottom
             )
             RadialGradient(
-                colors: [Color.nbAccent.opacity(0.12), .clear],
+                colors: [Color.nbAccent.opacity(0.08), .clear],
                 center: .init(x: 0.5, y: 0.02),
                 startRadius: 8,
                 endRadius: 460
@@ -187,7 +208,7 @@ struct Chip: View {
                     .font(.system(size: 9))
                     .lineLimit(1)
             }
-            .foregroundStyle(selected ? Color.black : Color.white.opacity(0.85))
+            .foregroundStyle(selected ? Color.nbOnAccent : Color.nbText.opacity(0.85))
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .background(
@@ -218,7 +239,7 @@ struct StepRow: View {
                 if state == .done {
                     Image(systemName: "checkmark")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Color.black)
+                        .foregroundStyle(Color.nbOnAccent)
                 } else {
                     Text("\(index)")
                         .font(.system(size: 10, weight: .bold, design: .rounded))
@@ -228,7 +249,7 @@ struct StepRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(state == .idle ? Color.nbTextDim : Color.white)
+                    .foregroundStyle(state == .idle ? Color.nbTextDim : Color.nbText)
                 Text(detail)
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(Color.nbTextDim)
