@@ -543,7 +543,18 @@ struct RootView: View {
                     Spacer()
                 }
 
-                Text("4 字节 RGBW；纯白时 W=255，其余为 0。换测试色仍无变化，说明车机固件不接受自定义灯色。")
+                VStack(spacing: 6) {
+                    Toggle("第 4 字节固定 255（可能是开关位而非白通道）", isOn: $model.rgbForceWhiteChannel)
+                        .font(.system(size: 10))
+                        .tint(.nbAccent)
+                    Toggle("使用无应答写（和安卓一致）", isOn: Binding(
+                        get: { !model.rgbUseResponseWrite },
+                        set: { model.rgbUseResponseWrite = !$0 }
+                    ))
+                    .font(.system(size: 10))
+                    .tint(.nbAccent)
+                }
+                Text("彩色不亮、白色能亮：把「第 4 字节固定 255」关掉再试。两种都不亮：先在仪表菜单里把灯效切到自定义/蓝牙模式。")
                     .font(.system(size: 9))
                     .foregroundStyle(Color.nbTextDim)
             }

@@ -62,6 +62,8 @@ final class AppModel: ObservableObject {
     @Published var confirm: ConfirmState?
     @Published var alert: AlertState?
     @Published var lastRGB = Color(red: 1.0, green: 0.25, blue: 0.63)
+    @Published var rgbForceWhiteChannel = true
+    @Published var rgbUseResponseWrite = true
     @Published var selfTestLines: [String] = []
     private var otaStartedAt = Date()
     private var otaLastAt: Date?
@@ -424,13 +426,13 @@ final class AppModel: ObservableObject {
         let ui = UIColor(color)
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         ui.getRed(&r, green: &g, blue: &b, alpha: &a)
-        let white: UInt8 = (r > 0.99 && g > 0.99 && b > 0.99) ? 255 : 0
+        let white: UInt8 = rgbForceWhiteChannel || (r > 0.99 && g > 0.99 && b > 0.99) ? 255 : 0
         let bytes = Data([UInt8(r * 255), UInt8(g * 255), UInt8(b * 255), white])
         Task {
             do {
-                try await client.setHandleRGB(bytes)
+                try await client.setHandleRGB(bytes, useResponseWrite: rgbUseResponseWrite)
                 appendLog("[RGB] 灯条指令已发送：\(Hex.spaced(bytes))")
-                status = "灯条指令已发送（带应答写），请观察两侧灯条"
+                status = "灯条指令已提交，请观察两侧灯条"
             } catch {
                 status = error.localizedDescription
                 alert = AlertState(title: "灯条写入失败", message: error.localizedDescription)

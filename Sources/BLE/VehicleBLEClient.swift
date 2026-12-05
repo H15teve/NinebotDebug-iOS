@@ -369,18 +369,26 @@ final class VehicleBLEClient: NSObject {
 
     // MARK: - 灯条
 
-    func setHandleRGB(_ rgb: Data) async throws {
+    func setHandleRGB(_ rgb: Data, useResponseWrite: Bool = true) async throws {
         guard authenticated else { throw BLEError.message("车辆尚未完成 Encryption2 认证") }
         guard rgb.count == 4 else { throw BLEError.message("灯条颜色必须是 4 字节 RGBW") }
 
         // 安卓用 WRITE_NO_RESPONSE；iOS 上部分车机固件会静默丢弃无应答写，
-        // 所以这里强制走 ATT 带应答写，至少能确认包到了对端 GATT 层。
+        // 默认使用 ATT 带应答写，诊断时可切换。
         let first = try await runOnQueue { try self.encryptedBoardFrame(index: Self.disHandleRgb1Index, data: rgb) }
-        try await writeWithResponse(first, label: "RGB1 142")
+        if useResponseWrite {
+            try await writeWithResponse(first, label: "RGB1 142")
+        } else {
+            try await runOnQueue { self.enqueueWrite(first) }
+        }
         try await Task.sleep(nanoseconds: 180_000_000)
         let second = try await runOnQueue { try self.encryptedBoardFrame(index: Self.disHandleRgb2Index, data: rgb) }
-        try await writeWithResponse(second, label: "RGB2 157")
-        emitLog("[RGB] 142/157 已通过带应答写入发送 (\(Hex.spaced(rgb)))")
+        if useResponseWrite {
+            try await writeWithResponse(second, label: "RGB2 157")
+        } else {
+            try await runOnQueue { self.enqueueWrite(second) }
+        }
+        emitLog("[RGB] 142/157 已提交 (\(Hex.spaced(rgb))) · 请求模式：\(useResponseWrite ? "带应答" : "无应答")")
     }
 
     private func encryptedBoardFrame(index: Int, data: Data) throws -> Data {
