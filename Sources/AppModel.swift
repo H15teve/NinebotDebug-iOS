@@ -287,7 +287,11 @@ final class AppModel: ObservableObject {
         busy = true
         status = "正在准备临时配对…"
         Task {
-            defer { busy = false }
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer {
+                busy = false
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
             do {
                 let key = try await client.pair()
                 keyStore.save(key, for: device)
@@ -418,7 +422,11 @@ final class AppModel: ObservableObject {
         stage = "准备固件…"
         appendLog("===== 开始写入 \(kind.logTitle) =====")
         Task {
-            defer { busy = false }
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer {
+                busy = false
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
             do {
                 let firmware = try kind.loadData(profile: profile,
                                                  customDIS: customDIS,
