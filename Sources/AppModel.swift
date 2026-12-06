@@ -357,6 +357,7 @@ final class AppModel: ObservableObject {
             FirmwareCatalog.speed(for: profile),
             FirmwareCatalog.voltage(for: profile, stock: true),
             FirmwareCatalog.voltage(for: profile, stock: false),
+            FirmwareCatalog.rescue(for: profile),
             FirmwareCatalog.tft(for: profile),
         ].compactMap { $0 }
 
