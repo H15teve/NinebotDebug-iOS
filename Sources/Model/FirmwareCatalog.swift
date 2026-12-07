@@ -6,6 +6,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
     case mz3_30 = "MZ3 30"
     case mmax2 = "Mmax2 110P"
     case mzmix25 = "MZ MIX 25"
+    case fz330 = "FZ330"
     case f2z110 = "F2z 110"
     case f2z110max2401 = "F2z 110 Max"
 
@@ -22,13 +23,14 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
         case .mz3_30: return "Mz3 30 v2.37.8412"
         case .mmax2: return "Mmax2 110P v6.4.1"
         case .mzmix25: return "MZ MIX 25 v3.1.5"
+        case .fz330: return "FZ330 DIS 61358"
         case .f2z110: return "F2z 110 v865"
         case .f2z110max2401: return "F2z 110 Max DIS 2401"
         }
     }
 
     var isThirdPartySpeed: Bool {
-        self == .mmax2 || self == .mzmix25
+        self == .mmax2 || self == .mzmix25 || self == .fz330
     }
 }
 
@@ -167,12 +169,25 @@ enum FirmwareCatalog {
         size: 423_320, label: "F2z 110 Max 显示解速 v2401", thirdParty: false
     )
 
+    static let fz330Stock = FirmwareAsset(
+        fileName: "FZ330_DIS_61358_stock.bin",
+        sha256: "87b9c481a582a1d8f7ee98728470778fda569b98ef75d44415e075ffdbc2d86d",
+        size: 404_728, label: "FZ330 原厂 DIS 61358", thirdParty: true
+    )
+
+    static let fz330Speed = FirmwareAsset(
+        fileName: "FZ330_DIS_61358_speed_v4.bin",
+        sha256: "911364703f9833233b3b25f21ce02428cae53942d85f029fe1f1bcb85bf0f7f0",
+        size: 404_728, label: "FZ330 DIS 61358 解速 v4", thirdParty: true
+    )
+
     static func stock(for profile: FirmwareProfile) -> FirmwareAsset {
         switch profile {
         case .mzmix2024, .untested: return disStock
         case .mz3_30: return mz3Original
         case .mmax2: return mmax2Stock
         case .mzmix25: return mzmix25Stock
+        case .fz330: return fz330Stock
         case .f2z110: return f2zStock
         case .f2z110max2401: return f2zMaxStock
         }
@@ -184,6 +199,7 @@ enum FirmwareCatalog {
         case .mz3_30: return mz3Speed
         case .mmax2: return mmax2Speed
         case .mzmix25: return mzmix25Speed
+        case .fz330: return fz330Speed
         case .f2z110: return f2zSpeed
         case .f2z110max2401: return f2zMaxSpeed
         }

@@ -64,6 +64,7 @@ enum VehicleModelCatalog {
         case "4LDA", "4LDB": return [.mz3_30]
         case "2PDE": return [.mzmix25]
         case "1RDA", "1RDF": return [.mmax2]
+        case "36DC": return [.fz330]
         case "0KDK": return [.f2z110]
         default: return []
         }
