@@ -18,6 +18,7 @@ struct RootView: View {
     @State private var showLog = false
     @State private var showHashes = false
     @State private var showDiff = false
+    @State private var showSavedPairings = false
 
     var body: some View {
         NavigationStack {
@@ -67,6 +68,9 @@ struct RootView: View {
         .preferredColorScheme(model.appearance.colorScheme)
         .sheet(isPresented: $model.showScanSheet) {
             ScanSheet(model: model)
+        }
+        .sheet(isPresented: $showSavedPairings) {
+            SavedPairingsView(model: model)
         }
         .sheet(isPresented: $showHashes) {
             FirmwareHashSheet(model: model)
@@ -807,6 +811,8 @@ struct RootView: View {
                     InlineAction(title: "免责声明", icon: "exclamationmark.shield") { model.showDisclaimer = true }
                     Spacer()
                 }
+
+                InlineAction(title: "已保存配对记录", icon: "key") { showSavedPairings = true }
 
                 if !model.selfTestLines.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {

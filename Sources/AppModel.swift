@@ -277,10 +277,12 @@ final class AppModel: ObservableObject {
             alert = AlertState(title: "没有本机密钥", message: "这台手机没有保存该车辆的 BLE 密钥，请先执行临时配对。")
             return
         }
+        let name = deviceTitle
         status = "正在使用本机保存的密钥认证…"
         Task {
             do {
                 try await client.login(key: key)
+                keyStore.record(for: device, name: name, serial: identity.serial, used: true)
                 finishAuthentication()
                 status = "认证成功，可以执行固件操作"
                 appendLog("[AUTH] 使用本机密钥完成认证")
@@ -308,7 +310,8 @@ final class AppModel: ObservableObject {
     }
 
     private func executePairing() {
-        guard let device = connectedDeviceID, identity != nil else { return }
+        guard let device = connectedDeviceID, let identity else { return }
+        let name = deviceTitle
         busy = true
         status = "正在准备临时配对…"
         Task {
@@ -319,9 +322,16 @@ final class AppModel: ObservableObject {
             }
             do {
                 let key = try await client.pair()
-                keyStore.save(key, for: device)
-                hasSavedKey = true
+                hasSavedKey = keyStore.save(key, for: device)
+                if hasSavedKey {
+                    keyStore.record(for: device, name: name, serial: identity.serial, used: false)
+                }
                 finishAuthentication()
+                guard hasSavedKey else {
+                    status = "配对成功，但本机密钥保存失败"
+                    alert = AlertState(title: "本机密钥保存失败", message: "下次连接时可能需要重新配对。")
+                    return
+                }
                 status = "配对成功，密钥已保存到 Keychain"
                 appendLog("[PAIR] 临时配对成功，密钥已写入 Keychain")
                 alert = AlertState(title: "配对成功", message: "车辆密钥已保存。下次连接会自动使用本机密钥认证。")
@@ -335,9 +345,19 @@ final class AppModel: ObservableObject {
 
     func forgetKey() {
         guard let device = connectedDeviceID else { return }
-        keyStore.delete(for: device)
-        hasSavedKey = false
+        guard deleteSavedPairing(device) else { return }
         appendLog("[KEY] 已删除本机保存的配对密钥")
+    }
+
+    func savedPairings() -> [SavedPairing] {
+        keyStore.records()
+    }
+
+    @discardableResult
+    func deleteSavedPairing(_ id: UUID) -> Bool {
+        guard !busy, keyStore.delete(for: id) else { return false }
+        if id == connectedDeviceID { hasSavedKey = false }
+        return true
     }
 
     // MARK: - 固件
