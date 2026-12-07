@@ -130,7 +130,7 @@ enum FirmwareCatalog {
     static let f2zRescue = FirmwareAsset(
         fileName: "F2Z_DIS_v865_rescue.bin",
         sha256: "3737f0a709b95820035c4f44ec458784eaab8545e5068dded0aa653a5baf72c9",
-        size: 412_840, label: "F2z 救砖固件（MZ2024 兼容层）", thirdParty: false
+        size: 412_840, label: "F2z 110 救砖固件（MZ2024 兼容层）", thirdParty: false
     )
 
     static let f2zSpeed = FirmwareAsset(
@@ -158,13 +158,13 @@ enum FirmwareCatalog {
     static let f2zMaxStock = FirmwareAsset(
         fileName: "F2Z_110MAX_DIS_2401_stock.bin",
         sha256: "d75f06bab03a5d5c774066b00f5dfb3878c66dee5dfe8e1d795459dbad4740f2",
-        size: 423_320, label: "F2z 110 Max DIS 2401 · 原厂恢复", thirdParty: false
+        size: 423_320, label: "F2z 110 Max 原厂 v2401", thirdParty: false
     )
 
     static let f2zMaxSpeed = FirmwareAsset(
         fileName: "F2Z_110MAX_DIS_2401_speed.bin",
         sha256: "30f8b20f906e0fbe3b8988970099cb7aa4873ebe4c53358f57671ee8e0fb37e0",
-        size: 423_320, label: "F2z 110 Max DIS 2401 · 显示解锁", thirdParty: false
+        size: 423_320, label: "F2z 110 Max 显示解速 v2401", thirdParty: false
     )
 
     static func stock(for profile: FirmwareProfile) -> FirmwareAsset {
