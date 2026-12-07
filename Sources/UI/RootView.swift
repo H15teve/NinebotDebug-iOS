@@ -513,16 +513,14 @@ struct RootView: View {
 
                 ActionButton(
                     title: "恢复原厂固件",
-                    subtitle: FirmwareCatalog.stock(for: model.profile).fileName,
+                    subtitle: FirmwareCatalog.stock(for: model.profile).label,
                     icon: "arrow.down.doc",
                     enabled: canWrite && model.profile != .f2z110max2401
                 ) { model.requestWrite(.disStock) }
 
                 ActionButton(
                     title: "写入显示解锁",
-                    subtitle: model.profile.isThirdPartySpeed
-                        ? "第三方用户上传固件 · 仅改显示限速"
-                        : "只解除速度显示上限，不含时间电压/灯条修改",
+                    subtitle: FirmwareCatalog.speed(for: model.profile).label,
                     icon: "speedometer",
                     style: .danger,
                     enabled: canWrite && model.profile != .f2z110max2401
@@ -537,7 +535,7 @@ struct RootView: View {
                 if model.profile == .f2z110 {
                     ActionButton(
                         title: "写入 F2Z 救砖固件",
-                        subtitle: "MZ2024 兼容层 · 仅用于被引导层拒绝 raw F2ZVCU 时",
+                        subtitle: FirmwareCatalog.rescue(for: model.profile).map { "\($0.label) · 仅用于被引导层拒绝 raw F2ZVCU 时" },
                         icon: "bandage",
                         style: .danger,
                         enabled: canWrite
@@ -552,12 +550,12 @@ struct RootView: View {
                         .foregroundStyle(Color.nbTextDim)
                     ActionButton(
                         title: "原厂 + 时间电压",
-                        subtitle: FirmwareCatalog.voltage(for: model.profile, stock: true)?.fileName,
+                        subtitle: FirmwareCatalog.voltage(for: model.profile, stock: true)?.label,
                         icon: "clock", enabled: canWrite
                     ) { model.requestWrite(.disVoltageStock) }
                     ActionButton(
                         title: "显示解锁 + 时间电压",
-                        subtitle: FirmwareCatalog.voltage(for: model.profile, stock: false)?.fileName,
+                        subtitle: FirmwareCatalog.voltage(for: model.profile, stock: false)?.label,
                         icon: "clock.badge.checkmark", style: .danger, enabled: canWrite
                     ) { model.requestWrite(.disVoltageUnlock) }
                 }
@@ -601,7 +599,7 @@ struct RootView: View {
 
                 ActionButton(
                     title: "恢复 TFT 原厂",
-                    subtitle: FirmwareCatalog.tft(for: model.profile)?.fileName ?? "当前型号无内置 TFT 固件",
+                    subtitle: FirmwareCatalog.tft(for: model.profile)?.label ?? "当前型号无内置 TFT 固件",
                     icon: "rectangle.on.rectangle",
                     enabled: canWrite && FirmwareCatalog.tft(for: model.profile) != nil
                 ) { model.requestWrite(.tftStock) }
