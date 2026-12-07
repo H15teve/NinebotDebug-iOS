@@ -1,39 +1,130 @@
 import Foundation
 import Security
 
-struct SavedPairing: Identifiable {
+struct SavedKey: Identifiable {
     let id: UUID
-    let name: String?
-    let serial: String?
+    let key: [UInt8]
+    let name: String
+    let serial: String
     let savedAt: Date?
     let lastUsedAt: Date?
+    let legacy: Bool
 }
 
-/// 配对密钥只存在 iOS Keychain（kSecAttrAccessibleWhenUnlockedThisDeviceOnly）。
-/// 安卓版用 Android Keystore 再包一层，这里依赖 Keychain 自身的硬件加密。
+/// 配对密钥存 Keychain，按车辆的 CBPeripheral.identifier 分开存。
+/// 现在每条记录里带车型/序列号/时间；旧版本留下的 16 字节裸密钥仍然能读。
 final class PairingKeyStore {
     private let service = "com.reawork.tftpatcher.pairing"
 
-    @discardableResult
-    func save(_ key: [UInt8], for device: UUID) -> Bool {
-        guard key.count == 16 else { return false }
+    private struct Stored: Codable {
+        var key: String
+        var name: String
+        var serial: String
+        var savedAt: Date
+        var lastUsedAt: Date?
+    }
+
+    // MARK: - 读写
+
+    func save(_ key: [UInt8], name: String, serial: String, for device: UUID) {
+        guard key.count == 16 else { return }
+        let stored = Stored(
+            key: Data(key).base64EncodedString(),
+            name: name,
+            serial: serial,
+            savedAt: Date(),
+            lastUsedAt: nil
+        )
+        let data = (try? JSONEncoder().encode(stored)) ?? Data(key)
+        delete(for: device)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: device.uuidString,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        ]
+        SecItemAdd(query as CFDictionary, nil)
+    }
+
+    func load(for device: UUID) -> [UInt8]? {
+        guard let data = rawData(for: device) else { return nil }
+        if data.count == 16 { return [UInt8](data) }
+        guard let stored = try? JSONDecoder().decode(Stored.self, from: data),
+              let key = Data(base64Encoded: stored.key),
+              key.count == 16 else { return nil }
+        return [UInt8](key)
+    }
+
+    /// 记录一次成功登录时间；旧格式会在此时顺手升级。
+    func touch(for device: UUID) {
+        guard let data = rawData(for: device) else { return }
+        var stored: Stored
+        if data.count == 16 {
+            stored = Stored(key: data.base64EncodedString(), name: "", serial: "", savedAt: Date(), lastUsedAt: nil)
+        } else if let decoded = try? JSONDecoder().decode(Stored.self, from: data) {
+            stored = decoded
+        } else {
+            return
+        }
+        stored.lastUsedAt = Date()
+        guard let updated = try? JSONEncoder().encode(stored) else { return }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: device.uuidString,
         ]
-        let values: [String: Any] = [
-            kSecValueData as String: Data(key),
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        ]
-        let status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
-        if status == errSecItemNotFound {
-            return SecItemAdd(query.merging(values) { _, value in value } as CFDictionary, nil) == errSecSuccess
-        }
-        return status == errSecSuccess
+        SecItemUpdate(query as CFDictionary, [kSecValueData as String: updated] as CFDictionary)
     }
 
-    func load(for device: UUID) -> [UInt8]? {
+    func delete(for device: UUID) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: device.uuidString,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    func deleteAll() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    // MARK: - 列表
+
+    func all() -> [SavedKey] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let items = result as? [[String: Any]] else { return [] }
+
+        return items.compactMap { item -> SavedKey? in
+            guard let account = item[kSecAttrAccount as String] as? String,
+                  let uuid = UUID(uuidString: account),
+                  let data = item[kSecValueData as String] as? Data else { return nil }
+            if data.count == 16 {
+                return SavedKey(id: uuid, key: [UInt8](data), name: "", serial: "",
+                                savedAt: nil, lastUsedAt: nil, legacy: true)
+            }
+            guard let stored = try? JSONDecoder().decode(Stored.self, from: data),
+                  let key = Data(base64Encoded: stored.key), key.count == 16 else { return nil }
+            return SavedKey(id: uuid, key: [UInt8](key), name: stored.name, serial: stored.serial,
+                            savedAt: stored.savedAt, lastUsedAt: stored.lastUsedAt, legacy: false)
+        }
+        .sorted { ($0.lastUsedAt ?? $0.savedAt ?? .distantPast) > ($1.lastUsedAt ?? $1.savedAt ?? .distantPast) }
+    }
+
+    private func rawData(for device: UUID) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -42,60 +133,7 @@ final class PairingKeyStore {
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data,
-              data.count == 16 else { return nil }
-        return [UInt8](data)
-    }
-
-    private struct Metadata: Codable {
-        var name: String
-        var serial: String
-        var lastUsedAt: Date?
-    }
-
-    func record(for device: UUID, name: String, serial: String, used: Bool) {
-        let metadata = Metadata(name: name, serial: serial, lastUsedAt: used ? Date() : nil)
-        guard let data = try? JSONEncoder().encode(metadata) else { return }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: device.uuidString,
-        ]
-        let attributes = [kSecAttrComment as String: String(decoding: data, as: UTF8.self)]
-        SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-    }
-
-    func records() -> [SavedPairing] {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecReturnAttributes as String: true,
-            kSecMatchLimit as String: kSecMatchLimitAll,
-        ]
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let items = result as? [[String: Any]] else { return [] }
-        return items.compactMap { item -> SavedPairing? in
-            guard let account = item[kSecAttrAccount as String] as? String,
-                  let id = UUID(uuidString: account) else { return nil }
-            let metadata = (item[kSecAttrComment as String] as? String).flatMap {
-                try? JSONDecoder().decode(Metadata.self, from: Data($0.utf8))
-            }
-            return SavedPairing(id: id, name: metadata?.name, serial: metadata?.serial,
-                                savedAt: item[kSecAttrCreationDate as String] as? Date,
-                                lastUsedAt: metadata?.lastUsedAt)
-        }.sorted { ($0.lastUsedAt ?? $0.savedAt ?? .distantPast) > ($1.lastUsedAt ?? $1.savedAt ?? .distantPast) }
-    }
-
-    @discardableResult
-    func delete(for device: UUID) -> Bool {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: device.uuidString,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        return status == errSecSuccess || status == errSecItemNotFound
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
+        return result as? Data
     }
 }

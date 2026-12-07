@@ -4,43 +4,50 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
     case mzmix2024 = "MZMIX2024"
     case untested = "未测试固件"
     case mz3_30 = "MZ3 30"
+    case fz330 = "FZ330"
     case mmax2 = "Mmax2 110P"
     case mzmix25 = "MZ MIX 25"
-    case fz330 = "FZ330"
     case f2z110 = "F2z 110"
-    case f2z110max2401 = "F2z 110 Max"
+    case f2z110max = "F2z 110 Max"
 
     var id: String { rawValue }
 
     var isMzMix: Bool { self == .mzmix2024 || self == .untested }
     var hasVoltageOptions: Bool { isMzMix }
+    /// 2.7.9 起：TFT v342 属于 F2z 110；F2z 110 Max 没有 TFT，也没有救砖包。
     var hasTFT: Bool { isMzMix || self == .f2z110 }
+    var hasRescue: Bool { self == .f2z110 }
 
     var subtitle: String {
         switch self {
         case .mzmix2024: return "原电压源 0xB1"
         case .untested: return "修正电压源 0x33"
         case .mz3_30: return "Mz3 30 v2.37.8412"
+        case .fz330: return "FZ330 DIS 61358"
         case .mmax2: return "Mmax2 110P v6.4.1"
         case .mzmix25: return "MZ MIX 25 v3.1.5"
-        case .fz330: return "FZ330 DIS 61358"
         case .f2z110: return "F2z 110 v865"
-        case .f2z110max2401: return "F2z 110 Max DIS 2401"
+        case .f2z110max: return "F2z 110 Max v2401"
         }
     }
 
     var isThirdPartySpeed: Bool {
-        self == .mmax2 || self == .mzmix25 || self == .fz330
+        self == .mmax2 || self == .mzmix25
     }
 }
 
 struct FirmwareAsset {
     let fileName: String
+    /// 原始 .bin（TEA 加密包）的 SHA-256，与上游发布一致
     let sha256: String
+    /// 包里实际存放的明文的 SHA-256（写入前会重新加密并核对上面那个值）
+    let plainSha256: String
     let size: Int
     let label: String
     let thirdParty: Bool
 
+    /// App 内保存的是解密后的固件，写入前再加密；这样 IPA 能被 zip 正常压缩。
+    var plainFileName: String { fileName.replacingOccurrences(of: ".bin", with: ".fw") }
     var shortName: String { fileName.replacingOccurrences(of: "_blueEncrypt.bin", with: "") }
 }
 
@@ -50,37 +57,67 @@ enum FirmwareCatalog {
     static let disStock = FirmwareAsset(
         fileName: "DIS_WMDLB25FKA0960_v601_blueEncrypt.bin",
         sha256: "7b1fe3e991e46bd17ae0f5bfd817efcaa00b94a4c895b58752c1e3742321e6f5",
+        plainSha256: "d33ab53e4343065c5214abf21a8ba7319beacf0eb8dba7a7cc732280bf66ffdd",
         size: 385_024, label: "DIS 原厂 MZMIX2024", thirdParty: false
     )
 
     static let disSpeed = FirmwareAsset(
         fileName: "DIS_WMDLB25FKA0960_v601_speed.bin",
         sha256: "896707acff852ba2c8902ad6c9b424690130e72b3b2f5094ea0f0b3939b99973",
+        plainSha256: "6864c13fe5e253f295b98e1db874fe0aff40a6f3b6c40a45636c937f0d159e66",
         size: 385_024, label: "DIS 显示解锁（仅速度显示）", thirdParty: false
     )
 
     static let disVoltageV1Stock = FirmwareAsset(
         fileName: "DIS_WMDLB25FKA0960_v601_time_voltage_v1_blueEncrypt.bin",
         sha256: "406b2d3bc67ca73159d2308975d3db827d80671427859fbf133c3147034d803a",
+        plainSha256: "9aa341a9da2ad982af97ee574d219bfd71d76d89e498016ea288f3c3dbe82025",
         size: 385_024, label: "DIS 原厂 + 时间电压 V1 (0xB1)", thirdParty: false
     )
 
     static let disVoltageV1Unlock = FirmwareAsset(
         fileName: "DIS_WMDLB25FKA0960_v601_display_full_v4_time_voltage_v1_blueEncrypt.bin",
         sha256: "aa3f4c55aab061a9b5f76fc685369572c4e5a19d352325501c93997c66763260",
+        plainSha256: "6a6cc8a852b7959f9f6ada828641afa406365bf18e94f5efa198638ed70abbeb",
         size: 385_024, label: "DIS 显示解锁 + 时间电压 V1 (0xB1)", thirdParty: false
     )
 
     static let disVoltageV2Stock = FirmwareAsset(
         fileName: "DIS_WMDLB25FKA0960_v601_time_voltage_v2_index33_blueEncrypt.bin",
         sha256: "9374be930b5c176270a3c2e0001a9fbfe8b1ac5095c890a1db170822beaf23e5",
+        plainSha256: "694c07c14b518a4bf36f9e720b4e91ba0ca3ee85608e534bb99d08851180c1a1",
         size: 385_024, label: "DIS 原厂 + 时间电压 V2 (0x33)", thirdParty: false
     )
 
     static let disVoltageV2Unlock = FirmwareAsset(
         fileName: "DIS_WMDLB25FKA0960_v601_display_full_v4_time_voltage_v2_index33_blueEncrypt.bin",
         sha256: "eefcb3c7a4a13f295e041a79b0ff09ac0cc434e37a0f8db7102446c5ae1c74dc",
+        plainSha256: "8a7cc4de8352f989c5a84067be8aa65d5ee87bb904350d085289289fac5c1ac0",
         size: 385_024, label: "DIS 显示解锁 + 时间电压 V2 (0x33)", thirdParty: false
+    )
+
+    // MARK: FZ330（上游 2.8.0）
+
+    static let fz330Stock = FirmwareAsset(
+        fileName: "FZ330_DIS_61358_stock.bin",
+        sha256: "87b9c481a582a1d8f7ee98728470778fda569b98ef75d44415e075ffdbc2d86d",
+        plainSha256: "1f17d6fc5908736683c5d0068b44f0d1ce10156c7677d5d536a005b82aa265c6",
+        size: 404_728, label: "FZ330 原厂 61358", thirdParty: false
+    )
+
+    static let fz330Speed = FirmwareAsset(
+        fileName: "FZ330_DIS_61358_speed_v4.bin",
+        sha256: "911364703f9833233b3b25f21ce02428cae53942d85f029fe1f1bcb85bf0f7f0",
+        plainSha256: "8e9ace1113f162046eda364522d64073965e8f18ae2acbc5de0815a2a5d2c99a",
+        size: 404_728, label: "FZ330 显示解速 v4", thirdParty: false
+    )
+
+    /// 独立灯效固件：仅用于 MZMIX2024 的 DIS v601，刷完才有 F2/F3 的灯光设置。
+    static let lightingFirmware = FirmwareAsset(
+        fileName: "DIS_v601_v4_Lighting_BLE_v6_blueEncrypt.bin",
+        sha256: "dff6cddcd99fffc85588f7da0577696a3fce3443e91b398f973227eb9182439e",
+        plainSha256: "c0bb3e5b84a535dfc72b3af0069c326ae7b1cebc9f8fa06b9a678ec45e5b06a2",
+        size: 392_712, label: "灯效固件 v6（DIS v601）", thirdParty: false
     )
 
     // MARK: 其它车型
@@ -88,57 +125,87 @@ enum FirmwareCatalog {
     static let mz3Original = FirmwareAsset(
         fileName: "MZ3_30_original.bin",
         sha256: "05ce8df3d7e987291254e627da1e5dcac31f27fdbb03bb125ce5d23c099cd1ac",
+        plainSha256: "c1a4db8538d83ac8c0790877ee755da1d52231a932b660aa1c804797c762da49",
         size: 418_104, label: "MZ3 30 原厂", thirdParty: false
     )
 
     static let mz3Speed = FirmwareAsset(
         fileName: "MZ3_30_speed.bin",
         sha256: "120cae28f60ea52fcf0f595800867916f84127822aebfc741eb09438649a6d24",
+        plainSha256: "6175875c531330c77e03b80310c748a0a9d931c76df88285eafd40d242cba039",
         size: 418_104, label: "MZ3 30 解速（第三方上传）", thirdParty: true
     )
 
     static let mmax2Stock = FirmwareAsset(
         fileName: "MMAX2_110P_stock.bin",
         sha256: "412b037f2ddc043316cfb90625535be7cca685c630ff4b65d0d29f38c536d28c",
+        plainSha256: "3b3ebe33396ea39e0529ac39dc2a2165ddc9dd9dc9528ee0065de59e8d479f1d",
         size: 431_312, label: "Mmax2 110P 原厂", thirdParty: false
     )
 
     static let mmax2Speed = FirmwareAsset(
         fileName: "MMAX2_110P_speed.bin",
         sha256: "0e463517e5e06d547525681e459807b21bc81496dd5c38d7d322e5e330a82641",
+        plainSha256: "84ee37bf133a4cafb62bc39e67e86d1d74e47c42fc4d21b9dc3e1e52c62f0cf4",
         size: 431_312, label: "Mmax2 110P 解速（第三方上传）", thirdParty: true
     )
 
     static let mzmix25Stock = FirmwareAsset(
         fileName: "MZMIX25_stock.bin",
         sha256: "10c06f9fb2fafeeefa9d6b5b5f2a23a571afa5b0392d961de9343c7299b835fe",
+        plainSha256: "b19d909ef500d7d272cab416402b17e35ec5d7d5ef090615a2608b7a09f04d3d",
         size: 412_736, label: "MZ MIX 25 原厂", thirdParty: false
     )
 
     static let mzmix25Speed = FirmwareAsset(
         fileName: "MZMIX25_speed.bin",
         sha256: "c0023c8fbddc0ad9cc258203511becc8228633adf437f8a322c0b1369bc519bc",
+        plainSha256: "8555903bba8b23ad061a00b61dc2ebc7bf8b3dfce612384301e90dc0df54ff57",
         size: 412_736, label: "MZ MIX 25 解速（第三方上传）", thirdParty: true
     )
 
-    // MARK: F2z 110（上游 2.7.0 / 2.7.1 新增）
+    // MARK: F2z 110 MAX（上游 2.7.0 / 2.7.1 新增）
 
     static let f2zStock = FirmwareAsset(
         fileName: "F2Z_DIS_v865_stock.bin",
         sha256: "67550fb0783ce6d202b0437d656d4a0c5049b34d567785166303061c66bea9d4",
+        plainSha256: "d8a27ad1271aaedfb47c444067e1f7ffdb2908563dcdcf2910d74dfd07d4d440",
         size: 412_840, label: "F2z 110 原厂 v865", thirdParty: false
     )
 
     static let f2zRescue = FirmwareAsset(
         fileName: "F2Z_DIS_v865_rescue.bin",
         sha256: "3737f0a709b95820035c4f44ec458784eaab8545e5068dded0aa653a5baf72c9",
+        plainSha256: "93022a4e44d9b66d829f7adb1ea967818c128f5383d782025eed1e368ced1132",
         size: 412_840, label: "F2z 110 救砖固件（MZ2024 兼容层）", thirdParty: false
     )
 
     static let f2zSpeed = FirmwareAsset(
         fileName: "F2Z_DIS_v865_25.bin",
         sha256: "8ada27246f41818f41cc9333c0eff4798119b578fa7abb0e6c61165f21861672",
+        plainSha256: "1ad9711866c4aad296219502d93b525795b14331553236f800bf9a8e0144ff26",
         size: 412_840, label: "F2z 110 显示解速 v865", thirdParty: false
+    )
+
+    static let f2zMaxStock = FirmwareAsset(
+        fileName: "F2Z_110MAX_DIS_2401_stock.bin",
+        sha256: "d75f06bab03a5d5c774066b00f5dfb3878c66dee5dfe8e1d795459dbad4740f2",
+        plainSha256: "6ff14030da2ccf35702efbf585b3330e43b0a1551bc883d290812becc46f3100",
+        size: 423_320, label: "F2z 110 Max 原厂 v2401", thirdParty: false
+    )
+
+    static let f2zMaxSpeed = FirmwareAsset(
+        fileName: "F2Z_110MAX_DIS_2401_speed.bin",
+        sha256: "30f8b20f906e0fbe3b8988970099cb7aa4873ebe4c53358f57671ee8e0fb37e0",
+        plainSha256: "b2fc3710b887931b9ac720dfdb65e2bd632274091d37075c2fd516387d8eeac6",
+        size: 423_320, label: "F2z 110 Max 显示解速 v2401", thirdParty: false
+    )
+
+    static let f2zTft = FirmwareAsset(
+        fileName: "F2Z_110MAX_TFT_v342.bin",
+        sha256: "65973f1858607d63f0a0f2e98580fcb1f835e1afc5280c5bcfcae788775acfc1",
+        plainSha256: "aeed14e8a5998e77172d3b05488f020f56676773a2c6e0fb3b38f7d097bef761",
+        size: 1_791_552, label: "F2z 110 TFT v342（临时固件）", thirdParty: false
     )
 
     // MARK: TFT
@@ -146,50 +213,21 @@ enum FirmwareCatalog {
     static let tftStock = FirmwareAsset(
         fileName: "TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin",
         sha256: "6610f143cc2c11b0ede7815db923e775f0751aea42653995b7eb063c02583bfa",
+        plainSha256: "eb809308aa043a356abac550c10ca100f64c8b3a29fe4d31fd1ba040aa735abf",
         size: 1_791_280, label: "TFT 原厂 Z019CYX25E8C8297 v341", thirdParty: false
     )
 
     // MARK: - 选择
 
-    static let f2zTFT = FirmwareAsset(
-        fileName: "F2Z_110MAX_TFT_v342.bin",
-        sha256: "65973f1858607d63f0a0f2e98580fcb1f835e1afc5280c5bcfcae788775acfc1",
-        size: 1_791_552, label: "F2z 110 TFT v342（临时固件）", thirdParty: false
-    )
-
-    static let f2zMaxStock = FirmwareAsset(
-        fileName: "F2Z_110MAX_DIS_2401_stock.bin",
-        sha256: "d75f06bab03a5d5c774066b00f5dfb3878c66dee5dfe8e1d795459dbad4740f2",
-        size: 423_320, label: "F2z 110 Max 原厂 v2401", thirdParty: false
-    )
-
-    static let f2zMaxSpeed = FirmwareAsset(
-        fileName: "F2Z_110MAX_DIS_2401_speed.bin",
-        sha256: "30f8b20f906e0fbe3b8988970099cb7aa4873ebe4c53358f57671ee8e0fb37e0",
-        size: 423_320, label: "F2z 110 Max 显示解速 v2401", thirdParty: false
-    )
-
-    static let fz330Stock = FirmwareAsset(
-        fileName: "FZ330_DIS_61358_stock.bin",
-        sha256: "87b9c481a582a1d8f7ee98728470778fda569b98ef75d44415e075ffdbc2d86d",
-        size: 404_728, label: "FZ330 原厂 DIS 61358", thirdParty: true
-    )
-
-    static let fz330Speed = FirmwareAsset(
-        fileName: "FZ330_DIS_61358_speed_v4.bin",
-        sha256: "911364703f9833233b3b25f21ce02428cae53942d85f029fe1f1bcb85bf0f7f0",
-        size: 404_728, label: "FZ330 DIS 61358 解速 v4", thirdParty: true
-    )
-
     static func stock(for profile: FirmwareProfile) -> FirmwareAsset {
         switch profile {
         case .mzmix2024, .untested: return disStock
         case .mz3_30: return mz3Original
+        case .fz330: return fz330Stock
         case .mmax2: return mmax2Stock
         case .mzmix25: return mzmix25Stock
-        case .fz330: return fz330Stock
         case .f2z110: return f2zStock
-        case .f2z110max2401: return f2zMaxStock
+        case .f2z110max: return f2zMaxStock
         }
     }
 
@@ -197,11 +235,11 @@ enum FirmwareCatalog {
         switch profile {
         case .mzmix2024, .untested: return disSpeed
         case .mz3_30: return mz3Speed
+        case .fz330: return fz330Speed
         case .mmax2: return mmax2Speed
         case .mzmix25: return mzmix25Speed
-        case .fz330: return fz330Speed
         case .f2z110: return f2zSpeed
-        case .f2z110max2401: return f2zMaxSpeed
+        case .f2z110max: return f2zMaxSpeed
         }
     }
 
@@ -214,8 +252,8 @@ enum FirmwareCatalog {
     }
 
     static func tft(for profile: FirmwareProfile) -> FirmwareAsset? {
-        if profile == .f2z110 { return f2zTFT }
-        return profile.isMzMix ? tftStock : nil
+        if profile == .f2z110 { return f2zTft }
+        return profile.hasTFT ? tftStock : nil
     }
 
     /// 只有 F2z 有救砖包：用 MZ2024 引导头包住 F2Z v865 载荷，
@@ -227,17 +265,20 @@ enum FirmwareCatalog {
     // MARK: - 读取与校验
 
     static func load(_ asset: FirmwareAsset) throws -> Data {
-        guard let data = readBundled(asset.fileName) else {
-            throw BLEError.message("内置固件缺失：\(asset.fileName)")
+        guard let plain = readBundled(asset.plainFileName) else {
+            throw BLEError.message("内置固件缺失：\(asset.plainFileName)")
         }
-        guard data.count == asset.size else {
-            throw BLEError.message("固件大小不符（\(data.count) ≠ \(asset.size)），已阻止写入")
+        guard plain.count == asset.size - 4 else {
+            throw BLEError.message("固件大小不符（\(plain.count + 4) ≠ \(asset.size)），已阻止写入")
         }
-        let digest = sha256Hex(data)
-        guard digest == asset.sha256 else {
-            throw BLEError.message("固件 SHA-256 校验失败，已阻止写入\n期望 \(asset.sha256.prefix(16))…\n实际 \(digest.prefix(16))…")
+        guard sha256Hex(plain) == asset.plainSha256 else {
+            throw BLEError.message("明文固件 SHA-256 校验失败，已阻止写入")
         }
-        return data
+        let encrypted = NinebotTEA().encrypt(plain)
+        guard encrypted.count == asset.size, sha256Hex(encrypted) == asset.sha256 else {
+            throw BLEError.message("重新加密结果与原厂包不一致，已阻止写入")
+        }
+        return encrypted
     }
 
     static func readBundled(_ fileName: String) -> Data? {

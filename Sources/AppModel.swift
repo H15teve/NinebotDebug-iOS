@@ -66,9 +66,19 @@ final class AppModel: ObservableObject {
     // 车辆
     @Published var identity: VehicleIdentity?
     @Published var hasSavedKey = false
+    @Published var savedKeys: [SavedKey] = []
+    @Published var throttle: ThrottleLighting.Settings = .default
+    @Published var throttleInputs: ThrottleLighting.Inputs?
+    @Published var throttleLoaded = false
+    @Published var throttleBusy = false
+    @Published var lighting: LightingProtocol.Settings = LightingProtocol.defaults
+    @Published var pBreathe = (r: 255, g: 105, b: 180)
+    @Published var powerSample: PowerDiagnostic.Sample?
+    @Published var powerPeak: PowerPeak.Snapshot?
+    @Published var extraBusy = false
     @Published var lastDeviceID: UUID?
     @Published var lastDeviceName = ""
-    @Published private(set) var profile: FirmwareProfile = .untested
+    @Published var profile: FirmwareProfile = .untested
 
     // 固件
     @Published var customDIS: CustomFirmware?
@@ -98,12 +108,6 @@ final class AppModel: ObservableObject {
     private let keyStore = PairingKeyStore()
     private var connectedDeviceID: UUID?
 
-    private var firmwareSession = UUID()
-    var compatibleProfiles: [FirmwareProfile] {
-        guard connected else { return [] }
-        return VehicleModelCatalog.compatibleFirmwareProfiles(for: identity?.serial)
-    }
-
     private let disclaimerKey = "ninebot.disclaimer.accepted.v1"
 
     init() {
@@ -112,11 +116,13 @@ final class AppModel: ObservableObject {
         client.onLog = { [weak self] text in self?.appendLog(text) }
         client.onIdentity = { [weak self] identity in self?.handleIdentity(identity) }
         client.onAuthenticated = { [weak self] in
-            self?.finishAuthentication()
+            self?.authenticated = true
             self?.appendLog("[AUTH] Encryption2 认证成功")
         }
         client.onDisconnected = { [weak self] reason in
-            self?.resetFirmwareSession()
+            self?.connected = false
+            self?.authenticated = false
+            self?.identity = nil
             self?.status = reason
             self?.deviceMeta = "连接已断开"
             self?.appendLog("[BLE] \(reason)")
@@ -140,7 +146,7 @@ final class AppModel: ObservableObject {
             appearance = mode
         }
         if let saved = UserDefaults.standard.string(forKey: "ninebot.profile"),
-           let value = FirmwareProfile(rawValue: saved == "F2z 110 MAX" ? "F2z 110" : saved) {
+           let value = FirmwareProfile(rawValue: saved) {
             profile = value
         }
         if let saved = UserDefaults.standard.string(forKey: "ninebot.lastDeviceID"),
@@ -148,6 +154,7 @@ final class AppModel: ObservableObject {
             lastDeviceID = uuid
             lastDeviceName = UserDefaults.standard.string(forKey: "ninebot.lastDeviceName") ?? ""
         }
+        refreshSavedKeys()
         Task { self.runSelfTest() }
     }
 
@@ -176,7 +183,6 @@ final class AppModel: ObservableObject {
             return
         }
         showScanSheet = false
-        resetFirmwareSession()
         connectedDeviceID = id
         deviceTitle = VehicleModelCatalog.displayName(lastDeviceName) ?? lastDeviceName
         deviceMeta = "\(lastDeviceName) · 正在直连"
@@ -187,7 +193,6 @@ final class AppModel: ObservableObject {
 
     func connect(_ hit: ScanHit) {
         showScanSheet = false
-        resetFirmwareSession()
         connectedDeviceID = hit.id
         lastDeviceID = hit.id
         lastDeviceName = hit.name
@@ -202,21 +207,13 @@ final class AppModel: ObservableObject {
 
     func disconnect() {
         client.disconnect()
-        resetFirmwareSession()
-        deviceTitle = "未连接"
-        deviceMeta = "点击「扫描车辆」查找附近的九号仪表"
-        status = "已断开"
-    }
-
-    private func resetFirmwareSession() {
-        firmwareSession = UUID()
         connected = false
         authenticated = false
         identity = nil
         hasSavedKey = false
-        customDIS = nil
-        customTFT = nil
-        confirm = nil
+        deviceTitle = "未连接"
+        deviceMeta = "点击「扫描车辆」查找附近的九号仪表"
+        status = "已断开"
     }
 
     private func handleIdentity(_ identity: VehicleIdentity) {
@@ -227,7 +224,7 @@ final class AppModel: ObservableObject {
         if let model = VehicleModelCatalog.displayName(identity.serial) {
             deviceTitle = model
         }
-        if authenticated { matchAuthenticatedProfile() }
+        autoSelectProfile(for: identity.serial)
         appendLog("[ID] SN=\(identity.serial) savedKey=\(identity.savedKey) auth=\(Hex.string(Data(identity.authParameter)))")
         status = identity.savedKey ? "已读取车辆身份，可使用已保存密钥登录" : "已读取车辆身份，需要临时配对"
         if identity.savedKey, hasSavedKey {
@@ -240,33 +237,23 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func canBrowseProfile(_ target: FirmwareProfile) -> Bool {
-        !authenticated || compatibleProfiles.contains(target)
-    }
-
-    func selectProfile(_ target: FirmwareProfile) {
-        guard !busy, canBrowseProfile(target) else { return }
-        applyProfile(target)
-    }
-
-    private func finishAuthentication() {
-        authenticated = true
-        matchAuthenticatedProfile()
-    }
-
-    private func matchAuthenticatedProfile() {
-        if let target = compatibleProfiles.first, !compatibleProfiles.contains(profile) {
-            applyProfile(target)
+    private func autoSelectProfile(for serial: String) {
+        let code = String(serial.prefix(4)).uppercased()
+        let target: FirmwareProfile?
+        switch code {
+        case "0WDA": target = .untested
+        case "4LDA", "4LDB": target = .mz3_30
+        case "36DC": target = .fz330
+        case "2PDE": target = .mzmix25
+        case "1RDA", "1RDF": target = .mmax2
+        case "0KDK": target = .f2z110
+        default: target = nil
         }
-    }
-
-    private func applyProfile(_ target: FirmwareProfile) {
-        guard target != profile else { return }
-        profile = target
-        customDIS = nil
-        customTFT = nil
-        persistProfile()
-        verifyProfile()
+        if let target, target != profile {
+            profile = target
+            persistProfile()
+            appendLog("[MODEL] 根据 SN 前缀 \(code) 自动切换方案：\(target.rawValue)")
+        }
     }
 
     // MARK: - 认证
@@ -277,13 +264,13 @@ final class AppModel: ObservableObject {
             alert = AlertState(title: "没有本机密钥", message: "这台手机没有保存该车辆的 BLE 密钥，请先执行临时配对。")
             return
         }
-        let name = deviceTitle
         status = "正在使用本机保存的密钥认证…"
         Task {
             do {
                 try await client.login(key: key)
-                keyStore.record(for: device, name: name, serial: identity.serial, used: true)
-                finishAuthentication()
+                if let device = connectedDeviceID { keyStore.touch(for: device) }
+                refreshSavedKeys()
+                authenticated = true
                 status = "认证成功，可以执行固件操作"
                 appendLog("[AUTH] 使用本机密钥完成认证")
             } catch {
@@ -311,27 +298,21 @@ final class AppModel: ObservableObject {
 
     private func executePairing() {
         guard let device = connectedDeviceID, let identity else { return }
-        let name = deviceTitle
         busy = true
         status = "正在准备临时配对…"
         Task {
             UIApplication.shared.isIdleTimerDisabled = true
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             defer {
                 busy = false
                 UIApplication.shared.isIdleTimerDisabled = false
             }
             do {
                 let key = try await client.pair()
-                hasSavedKey = keyStore.save(key, for: device)
-                if hasSavedKey {
-                    keyStore.record(for: device, name: name, serial: identity.serial, used: false)
-                }
-                finishAuthentication()
-                guard hasSavedKey else {
-                    status = "配对成功，但本机密钥保存失败"
-                    alert = AlertState(title: "本机密钥保存失败", message: "下次连接时可能需要重新配对。")
-                    return
-                }
+                keyStore.save(key, name: deviceTitle, serial: identity.serial, for: device)
+                refreshSavedKeys()
+                hasSavedKey = true
+                authenticated = true
                 status = "配对成功，密钥已保存到 Keychain"
                 appendLog("[PAIR] 临时配对成功，密钥已写入 Keychain")
                 alert = AlertState(title: "配对成功", message: "车辆密钥已保存。下次连接会自动使用本机密钥认证。")
@@ -345,19 +326,26 @@ final class AppModel: ObservableObject {
 
     func forgetKey() {
         guard let device = connectedDeviceID else { return }
-        guard deleteSavedPairing(device) else { return }
+        keyStore.delete(for: device)
+        hasSavedKey = false
+        refreshSavedKeys()
         appendLog("[KEY] 已删除本机保存的配对密钥")
     }
 
-    func savedPairings() -> [SavedPairing] {
-        keyStore.records()
+    func refreshSavedKeys() {
+        savedKeys = keyStore.all()
     }
 
-    @discardableResult
-    func deleteSavedPairing(_ id: UUID) -> Bool {
-        guard !busy, keyStore.delete(for: id) else { return false }
-        if id == connectedDeviceID { hasSavedKey = false }
-        return true
+    func deleteSavedKey(_ key: SavedKey) {
+        keyStore.delete(for: key.id)
+        if key.id == connectedDeviceID { hasSavedKey = false }
+        refreshSavedKeys()
+    }
+
+    func deleteAllSavedKeys() {
+        keyStore.deleteAll()
+        hasSavedKey = false
+        refreshSavedKeys()
     }
 
     // MARK: - 固件
@@ -371,7 +359,6 @@ final class AppModel: ObservableObject {
     }
 
     func verifyProfile() {
-        let requestedProfile = profile
         let assets = [
             FirmwareCatalog.stock(for: profile),
             FirmwareCatalog.speed(for: profile),
@@ -396,7 +383,6 @@ final class AppModel: ObservableObject {
                 }
                 return output
             }.value
-            guard self.profile == requestedProfile else { return }
             self.checks = results
         }
     }
@@ -414,14 +400,7 @@ final class AppModel: ObservableObject {
             return
         }
         guard !busy else { return }
-        let selectedProfile = profile
-        let selectedSession = firmwareSession
-        guard compatibleProfiles.contains(selectedProfile) else {
-            alert = AlertState(title: "没有匹配的固件", message: "请先连接车辆并读取可匹配的车辆身份。")
-            return
-        }
-        guard validateF2zTarget(for: kind, profile: selectedProfile) else { return }
-        let request = kind.describe(profile: selectedProfile,
+        let request = kind.describe(profile: profile,
                                     customDIS: customDIS,
                                     customTFT: customTFT)
         confirm = ConfirmState(
@@ -433,40 +412,20 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 self.confirm = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    guard self.firmwareSession == selectedSession, self.profile == selectedProfile,
-                          self.compatibleProfiles.contains(selectedProfile), self.authenticated, !self.busy else { return }
                     self.confirm = ConfirmState(
                         title: "二次确认",
-                        message: "写入前请确认目标车型为【\(selectedProfile.rawValue)】，车辆电量充足且不要断电。写错板型或断电可能导致仪表无法启动。",
+                        message: "写入前请确认目标车型为【\(self.profile.rawValue)】，车辆电量充足且不要断电。写错板型或断电可能导致仪表无法启动。",
                         confirmLabel: "确认写入",
                         destructive: true,
-                        onConfirm: { [weak self] in self?.executeWrite(kind, profile: selectedProfile, session: selectedSession) }
+                        onConfirm: { [weak self] in self?.executeWrite(kind) }
                     )
                 }
             }
         )
     }
 
-    private func validateF2zTarget(for kind: WriteKind, profile: FirmwareProfile) -> Bool {
-        if profile == .f2z110max2401 && (kind == .disStock || kind == .disSpeed) {
-            alert = AlertState(title: "尚无法核对车型", message: "F2z 110 Max DIS 2401 目前仅供校验和比较。上游尚未提供独立的车型序列号前缀。")
-            return false
-        }
-        let rescue = kind == .disRescue
-        let bundledF2z = profile == .f2z110 && (kind == .disStock || kind == .disSpeed || kind == .tftStock)
-        if rescue || bundledF2z {
-            guard profile == .f2z110, identity?.serial.uppercased().hasPrefix("0KDK") == true else {
-                alert = AlertState(title: "目标车型不匹配", message: "F2z 内置固件仅用于已认证的 F2z 110（0KDK）。")
-                return false
-            }
-        }
-        return true
-    }
-
-    private func executeWrite(_ kind: WriteKind, profile: FirmwareProfile, session: UUID) {
-        guard !busy, authenticated, selfTestOK == true, session == firmwareSession,
-              profile == self.profile, compatibleProfiles.contains(profile),
-              validateF2zTarget(for: kind, profile: profile) else { return }
+    private func executeWrite(_ kind: WriteKind) {
+        guard !busy else { return }
         busy = true
         progress = 0
         otaStartedAt = Date()
@@ -478,6 +437,7 @@ final class AppModel: ObservableObject {
         appendLog("===== 开始写入 \(kind.logTitle) =====")
         Task {
             UIApplication.shared.isIdleTimerDisabled = true
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             defer {
                 busy = false
                 UIApplication.shared.isIdleTimerDisabled = false
@@ -508,10 +468,12 @@ final class AppModel: ObservableObject {
                 }
                 progress = 1
                 stage = "写入完成"
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
                 status = "固件写入完成"
                 appendLog("===== 写入完成 =====")
             } catch {
                 stage = "写入失败"
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
                 status = error.localizedDescription
                 appendLog("===== 写入失败：\(error.localizedDescription) =====")
                 alert = AlertState(title: "写入中断", message: error.localizedDescription)
@@ -530,7 +492,7 @@ final class AppModel: ObservableObject {
             do {
                 try await client.setHandleRGB(bytes, useResponseWrite: rgbUseResponseWrite)
                 appendLog("[RGB] 灯条指令已发送：\(Hex.spaced(bytes))")
-                status = "灯条指令已提交，请观察两侧灯条"
+                status = "灯条指令已发送（带应答写），请观察两侧灯条"
             } catch {
                 status = error.localizedDescription
                 alert = AlertState(title: "灯条写入失败", message: error.localizedDescription)
@@ -597,6 +559,215 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: - 油门爆闪
+
+    func readThrottle() {
+        guard authenticated, !throttleBusy else { return }
+        throttleBusy = true
+        Task {
+            defer { throttleBusy = false }
+            do {
+                throttle = try await client.readThrottleFlash()
+                throttleLoaded = true
+                appendLog("[F2] 读取油门设置：阈值 \(throttle.thresholdPercent)% · 来源 \(throttle.source) · 启用 \(throttle.enabled)")
+            } catch {
+                throttleLoaded = false
+                status = error.localizedDescription
+                appendLog("[F2] 读取失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func writeThrottle() {
+        guard authenticated, !throttleBusy else { return }
+        do { _ = try throttle.validated() } catch {
+            alert = AlertState(title: "参数无效", message: error.localizedDescription)
+            return
+        }
+        throttleBusy = true
+        Task {
+            defer { throttleBusy = false }
+            do {
+                throttle = try await client.writeThrottleFlash(throttle)
+                throttleLoaded = true
+                status = "油门爆闪设置已写入"
+                appendLog("[F2] 写入成功：\(throttle.enabled ? "启用" : "停用") · 阈值 \(throttle.thresholdPercent)%")
+            } catch {
+                status = error.localizedDescription
+                appendLog("[F2] 写入失败：\(error.localizedDescription)")
+                alert = AlertState(title: "写入失败", message: error.localizedDescription)
+            }
+        }
+    }
+
+    func resetThrottle() {
+        guard authenticated, !throttleBusy else { return }
+        throttleBusy = true
+        Task {
+            defer { throttleBusy = false }
+            do {
+                throttle = try await client.resetThrottleFlash()
+                throttleLoaded = true
+                status = "油门设置已恢复默认"
+                appendLog("[F2] 已恢复默认设置")
+            } catch {
+                status = error.localizedDescription
+            }
+        }
+    }
+
+    func readThrottleInputs() {
+        guard authenticated, !throttleBusy else { return }
+        throttleBusy = true
+        Task {
+            defer { throttleBusy = false }
+            do {
+                let inputs = try await client.readThrottleInputs()
+                throttleInputs = inputs
+                appendLog("[F3] 原始值 A=\(inputs.mcuHandle) B=\(inputs.localHandleAD) C=\(inputs.vcuCanHandleAD) 5V=\(inputs.vcu5vAD) mask=\(inputs.validMask)")
+            } catch {
+                status = error.localizedDescription
+                appendLog("[F3] 读取失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func calibrateThrottle(_ full: Bool) {
+        guard let inputs = throttleInputs else { return }
+        let raw = inputs.value(for: throttle.source)
+        if full { throttle.fullThrottleRaw = raw } else { throttle.releasedRaw = raw }
+        throttle.enabled = false
+        appendLog("[F2] 记录\(full ? "全油门" : "松开")点：\(raw)")
+    }
+
+    func setThrottleColor(_ color: Color) {
+        let ui = UIColor(color)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        throttle.red = Int((r * 255).rounded())
+        throttle.green = Int((g * 255).rounded())
+        throttle.blue = Int((b * 255).rounded())
+    }
+
+    // MARK: - 灯效 / 功率
+
+    func readLighting() {
+        runExtra("读取灯效") { self.lighting = try await self.client.readLighting() }
+    }
+
+    func writeLighting() {
+        runExtra("写入灯效") { self.lighting = try await self.client.writeLighting(self.lighting) }
+    }
+
+    func resetLighting() {
+        runExtra("恢复默认灯效") { self.lighting = try await self.client.resetLighting() }
+    }
+
+    func setLightingMode(zone: Int, mode: Int) {
+        var state = lighting.state(zone)
+        state.mode = mode
+        lighting = lighting.with(state)
+    }
+
+    func setLightingColor(zone: Int, color: Color) {
+        var state = lighting.state(zone)
+        state.red = channel(color, 0); state.green = channel(color, 1); state.blue = channel(color, 2)
+        lighting = lighting.with(state)
+    }
+
+    func setPBreatheColor(_ color: Color) {
+        pBreathe = (channel(color, 0), channel(color, 1), channel(color, 2))
+    }
+
+    func readPBreathe() {
+        runExtra("读取 P 档呼吸灯") {
+            let c = try await self.client.readPBreathe()
+            self.pBreathe = (c.0, c.1, c.2)
+        }
+    }
+
+    func writePBreathe() {
+        runExtra("写入 P 档呼吸灯") {
+            let c = try await self.client.writePBreathe(red: self.pBreathe.r, green: self.pBreathe.g, blue: self.pBreathe.b)
+            self.pBreathe = (c.0, c.1, c.2)
+        }
+    }
+
+    func resetPBreathe() {
+        runExtra("恢复默认 P 档呼吸灯") {
+            let c = try await self.client.resetPBreathe()
+            self.pBreathe = (c.0, c.1, c.2)
+        }
+    }
+
+    func readPowerDiagnostic() {
+        runExtra("读取功率") { self.powerSample = try await self.client.readPowerDiagnostic() }
+    }
+
+    func readPowerPeak() {
+        runExtra("读取功率峰值") { self.powerPeak = try await self.client.readPowerPeak() }
+    }
+
+    func writePowerPeak() {
+        runExtra("写入功率峰值设置") {
+            self.powerPeak = try await self.client.writePowerPeak(self.powerPeakSettings)
+        }
+    }
+
+    func clearPowerPeak() {
+        runExtra("清除功率峰值") { self.powerPeak = try await self.client.clearPowerPeak() }
+    }
+
+    var powerPeakSettings: PowerPeak.Settings {
+        powerPeak?.settings ?? .default
+    }
+
+    func setPowerPeakEnabled(_ value: Bool) {
+        var s = powerPeakSettings; s.enabled = value
+        powerPeak = PowerPeak.Snapshot(settings: s, flags: powerPeak?.flags ?? 0,
+                                       raw: powerPeak?.raw ?? 0, peak: powerPeak?.peak ?? 0,
+                                       percent: powerPeak?.percent ?? 0, tick: powerPeak?.tick ?? 0)
+    }
+
+    func setPowerPeakThreshold(_ value: Int) {
+        var s = powerPeakSettings; s.thresholdPercent = max(0, min(100, value))
+        powerPeak = PowerPeak.Snapshot(settings: s, flags: powerPeak?.flags ?? 0,
+                                       raw: powerPeak?.raw ?? 0, peak: powerPeak?.peak ?? 0,
+                                       percent: powerPeak?.percent ?? 0, tick: powerPeak?.tick ?? 0)
+    }
+
+    func setPowerPeakColor(_ color: Color) {
+        var s = powerPeakSettings
+        s.red = channel(color, 0); s.green = channel(color, 1); s.blue = channel(color, 2)
+        powerPeak = PowerPeak.Snapshot(settings: s, flags: powerPeak?.flags ?? 0,
+                                       raw: powerPeak?.raw ?? 0, peak: powerPeak?.peak ?? 0,
+                                       percent: powerPeak?.percent ?? 0, tick: powerPeak?.tick ?? 0)
+    }
+
+    private func channel(_ color: Color, _ index: Int) -> Int {
+        let ui = UIColor(color)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let value = [r, g, b][max(0, min(2, index))]
+        return Int((value * 255).rounded())
+    }
+
+    private func runExtra(_ title: String, _ action: @escaping () async throws -> Void) {
+        guard authenticated, !extraBusy else { return }
+        extraBusy = true
+        Task {
+            defer { extraBusy = false }
+            do {
+                try await action()
+                status = "\(title)成功"
+                appendLog("[EXTRA] \(title)成功")
+            } catch {
+                status = "\(title)失败：\(error.localizedDescription)"
+                appendLog("[EXTRA] \(title)失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
     // MARK: - 日志
 
     func appendLog(_ text: String) {
@@ -619,6 +790,7 @@ enum WriteKind {
     case disVoltageStock
     case disVoltageUnlock
     case disRescue
+    case lightingFirmware
     case tftStock
     case customDIS
     case customTFT
@@ -630,6 +802,7 @@ enum WriteKind {
         case .disVoltageStock: return "DIS 原厂 + 时间电压"
         case .disVoltageUnlock: return "DIS 显示解锁 + 时间电压"
         case .disRescue: return "DIS F2Z 救砖"
+        case .lightingFirmware: return "灯效固件 v6"
         case .tftStock: return "TFT 原厂"
         case .customDIS: return "自定义 DIS 固件"
         case .customTFT: return "自定义 TFT 固件"
@@ -659,6 +832,12 @@ enum WriteKind {
             let asset = FirmwareCatalog.voltage(for: profile, stock: stock)
             return Description(title: asset?.label ?? "时间电压固件",
                                message: "\(asset?.fileName ?? "")\n\nV1 使用原电压源 0xB1；V2 使用与保护板一致的 0x33。")
+        case .lightingFirmware:
+            let asset = FirmwareCatalog.lightingFirmware
+            return Description(
+                title: asset.label,
+                message: "\(asset.fileName)\nsize \(asset.size)\n\n仅适用于 MZMIX2024 的 DIS v601。写入后 DIS 才支持 F2/F3 的灯光设置命令。"
+            )
         case .disRescue:
             let asset = FirmwareCatalog.rescue(for: profile) ?? FirmwareCatalog.f2zRescue
             return Description(
@@ -692,6 +871,8 @@ enum WriteKind {
                 throw BLEError.message("当前型号没有时间电压固件")
             }
             return try FirmwareCatalog.load(asset)
+        case .lightingFirmware:
+            return try FirmwareCatalog.load(FirmwareCatalog.lightingFirmware)
         case .disRescue:
             guard let asset = FirmwareCatalog.rescue(for: profile) else {
                 throw BLEError.message("当前型号没有救砖固件")

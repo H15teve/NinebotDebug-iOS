@@ -1,6 +1,6 @@
 import Foundation
 
-/// 在设备上解密两份固件并逐字节对比，用来解释各变体到底改了什么。
+/// 直接对比内置的明文固件，逐字节说明各变体到底改了什么。
 enum FirmwareDiff {
 
     struct Sample: Identifiable {
@@ -23,18 +23,9 @@ enum FirmwareDiff {
 
     static func compareAll(profile: FirmwareProfile) -> [Comparison] {
         let baseAsset = FirmwareCatalog.stock(for: profile)
-        guard let baseRaw = FirmwareCatalog.readBundled(baseAsset.fileName) else {
+        guard let base = FirmwareCatalog.readBundled(baseAsset.plainFileName) else {
             return [Comparison(title: "无法读取基线", baseName: "", variantName: "",
                                summary: "内置固件缺失", runs: [], samples: [], failed: true)]
-        }
-
-        let tea = NinebotTEA()
-        let base: Data
-        do {
-            base = try tea.decrypt(baseRaw)
-        } catch {
-            return [Comparison(title: "基线解密失败", baseName: baseAsset.fileName, variantName: "",
-                               summary: error.localizedDescription, runs: [], samples: [], failed: true)]
         }
 
         var variants: [(String, FirmwareAsset)] = []
@@ -47,18 +38,9 @@ enum FirmwareDiff {
 
         var results: [Comparison] = []
         for (title, asset) in variants {
-            guard let raw = FirmwareCatalog.readBundled(asset.fileName) else {
+            guard let variant = FirmwareCatalog.readBundled(asset.plainFileName) else {
                 results.append(Comparison(title: title, baseName: baseAsset.fileName, variantName: asset.fileName,
                                           summary: "文件缺失", runs: [], samples: [], failed: true))
-                continue
-            }
-            let variant: Data
-            do {
-                variant = try tea.decrypt(raw)
-            } catch {
-                results.append(Comparison(title: title, baseName: baseAsset.fileName, variantName: asset.fileName,
-                                          summary: "解密失败：\(error.localizedDescription)",
-                                          runs: [], samples: [], failed: true))
                 continue
             }
             results.append(diff(title: title, baseName: baseAsset.fileName, variantName: asset.fileName,

@@ -15,7 +15,7 @@ enum VehicleModelCatalog {
         ("N4DE", "Dz110P"),
         ("N4DI", "Dz110P Mk2"),
         ("1PDB", "Kz110"),
-        ("0KDK", "F2z 110"),
+        ("0KDK", "F2z110 MAX"),
         ("0MDA", "Cz90"),
         ("26DA", "Fz1 60"),
         ("36DC", "Fz3 30"),
@@ -56,18 +56,6 @@ enum VehicleModelCatalog {
         let code = String(value.prefix(4))
         guard let entry = grouped[code] else { return nil }
         return Match(code: entry.code, displayName: entry.names.joined(separator: " / "))
-    }
-
-    static func compatibleFirmwareProfiles(for serial: String?) -> [FirmwareProfile] {
-        switch find(serial)?.code {
-        case "0WDA": return [.untested, .mzmix2024]
-        case "4LDA", "4LDB": return [.mz3_30]
-        case "2PDE": return [.mzmix25]
-        case "1RDA", "1RDF": return [.mmax2]
-        case "36DC": return [.fz330]
-        case "0KDK": return [.f2z110]
-        default: return []
-        }
     }
 
     static func displayName(_ serial: String?) -> String? {

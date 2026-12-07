@@ -374,7 +374,7 @@ final class VehicleBLEClient: NSObject {
         guard rgb.count == 4 else { throw BLEError.message("灯条颜色必须是 4 字节 RGBW") }
 
         // 安卓用 WRITE_NO_RESPONSE；iOS 上部分车机固件会静默丢弃无应答写，
-        // 默认使用 ATT 带应答写，诊断时可切换。
+        // 所以这里强制走 ATT 带应答写，至少能确认包到了对端 GATT 层。
         let first = try await runOnQueue { try self.encryptedBoardFrame(index: Self.disHandleRgb1Index, data: rgb) }
         if useResponseWrite {
             try await writeWithResponse(first, label: "RGB1 142")
@@ -388,7 +388,7 @@ final class VehicleBLEClient: NSObject {
         } else {
             try await runOnQueue { self.enqueueWrite(second) }
         }
-        emitLog("[RGB] 142/157 已提交 (\(Hex.spaced(rgb))) · 请求模式：\(useResponseWrite ? "带应答" : "无应答")")
+        emitLog("[RGB] 142/157 已发送 (\(Hex.spaced(rgb))) · \(useResponseWrite ? "带应答" : "无应答")")
     }
 
     private func encryptedBoardFrame(index: Int, data: Data) throws -> Data {
@@ -426,6 +426,150 @@ final class VehicleBLEClient: NSObject {
                 }
             }
         }
+    }
+
+    // MARK: - 油门爆闪（F2 / F3）
+
+    func readThrottleFlash() async throws -> ThrottleLighting.Settings {
+        let reply = try await performRequest(
+            initial: false,
+            timeout: 5,
+            predicate: { ThrottleLighting.isSettingsReply($0) },
+            teardownOnTimeout: false
+        ) {
+            try self.sendEncryptedRequest(ThrottleLighting.readSettingsRequest())
+        }
+        return try ThrottleLighting.settings(from: reply)
+    }
+
+    func writeThrottleFlash(_ settings: ThrottleLighting.Settings) async throws -> ThrottleLighting.Settings {
+        let checked = try settings.validated()
+        let reply = try await performRequest(
+            initial: false,
+            timeout: 5,
+            predicate: { ThrottleLighting.isSettingsReply($0) },
+            teardownOnTimeout: false
+        ) {
+            try self.sendEncryptedRequest(ThrottleLighting.setRequest(checked))
+        }
+        return try ThrottleLighting.settings(from: reply)
+    }
+
+    func resetThrottleFlash() async throws -> ThrottleLighting.Settings {
+        let reply = try await performRequest(
+            initial: false,
+            timeout: 5,
+            predicate: { ThrottleLighting.isSettingsReply($0) },
+            teardownOnTimeout: false
+        ) {
+            try self.sendEncryptedRequest(ThrottleLighting.resetSettingsRequest())
+        }
+        return try ThrottleLighting.settings(from: reply)
+    }
+
+    func readThrottleInputs() async throws -> ThrottleLighting.Inputs {
+        let reply = try await performRequest(
+            initial: false,
+            timeout: 5,
+            predicate: { ThrottleLighting.isInputsReply($0) },
+            teardownOnTimeout: false
+        ) {
+            try self.sendEncryptedRequest(ThrottleLighting.readInputsRequest())
+        }
+        return try ThrottleLighting.inputs(from: reply)
+    }
+
+    // MARK: - 灯效与功率（F0/F1/F4/F5）
+
+    func readLighting() async throws -> LightingProtocol.Settings {
+        let reply = try await performRequest(initial: false, timeout: 5,
+                                             predicate: { LightingProtocol.isReply($0) },
+                                             teardownOnTimeout: false) {
+            try self.sendEncryptedRequest(LightingProtocol.readRequest())
+        }
+        return try LightingProtocol.settings(from: reply)
+    }
+
+    func writeLighting(_ settings: LightingProtocol.Settings) async throws -> LightingProtocol.Settings {
+        let reply = try await performRequest(initial: false, timeout: 5,
+                                             predicate: { LightingProtocol.isReply($0) },
+                                             teardownOnTimeout: false) {
+            try self.sendEncryptedRequest(LightingProtocol.setRequest(settings))
+        }
+        return try LightingProtocol.settings(from: reply)
+    }
+
+    func resetLighting() async throws -> LightingProtocol.Settings {
+        let reply = try await performRequest(initial: false, timeout: 5,
+                                             predicate: { LightingProtocol.isReply($0) },
+                                             teardownOnTimeout: false) {
+            try self.sendEncryptedRequest(LightingProtocol.resetRequest())
+        }
+        return try LightingProtocol.settings(from: reply)
+    }
+
+    func readPBreathe() async throws -> (Int, Int, Int) {
+        let reply = try await performRequest(initial: false, timeout: 5,
+                                             predicate: { PBreathe.isReply($0) },
+                                             teardownOnTimeout: false) {
+            try self.sendEncryptedRequest(PBreathe.readRequest())
+        }
+        return try PBreathe.color(from: reply)
+    }
+
+    func writePBreathe(red: Int, green: Int, blue: Int) async throws -> (Int, Int, Int) {
+        let reply = try await performRequest(initial: false, timeout: 5,
+                                             predicate: { PBreathe.isReply($0) },
+                                             teardownOnTimeout: false) {
+            try self.sendEncryptedRequest(PBreathe.setRequest(red: red, green: green, blue: blue))
+        }
+        return try PBreathe.color(from: reply)
+    }
+
+    func resetPBreathe() async throws -> (Int, Int, Int) {
+        let reply = try await performRequest(initial: false, timeout: 5,
+                                             predicate: { PBreathe.isReply($0) },
+                                             teardownOnTimeout: false) {
+            try self.sendEncryptedRequest(PBreathe.resetRequest())
+        }
+        return try PBreathe.color(from: reply)
+    }
+
+    func readPowerDiagnostic() async throws -> PowerDiagnostic.Sample {
+        let reply = try await performRequest(initial: false, timeout: 5,
+                                             predicate: { PowerDiagnostic.isReply($0) },
+                                             teardownOnTimeout: false) {
+            try self.sendEncryptedRequest(PowerDiagnostic.readRequest())
+        }
+        return try PowerDiagnostic.sample(from: reply)
+    }
+
+    func readPowerPeak() async throws -> PowerPeak.Snapshot {
+        let reply = try await performRequest(initial: false, timeout: 5,
+                                             predicate: { PowerPeak.isReply($0) },
+                                             teardownOnTimeout: false) {
+            try self.sendEncryptedRequest(PowerPeak.readRequest())
+        }
+        return try PowerPeak.snapshot(from: reply)
+    }
+
+    func writePowerPeak(_ settings: PowerPeak.Settings) async throws -> PowerPeak.Snapshot {
+        let request = try PowerPeak.setRequest(settings)
+        let reply = try await performRequest(initial: false, timeout: 5,
+                                             predicate: { PowerPeak.isReply($0) },
+                                             teardownOnTimeout: false) {
+            try self.sendEncryptedRequest(request)
+        }
+        return try PowerPeak.snapshot(from: reply)
+    }
+
+    func clearPowerPeak() async throws -> PowerPeak.Snapshot {
+        let reply = try await performRequest(initial: false, timeout: 5,
+                                             predicate: { PowerPeak.isReply($0) },
+                                             teardownOnTimeout: false) {
+            try self.sendEncryptedRequest(PowerPeak.clearPeakRequest())
+        }
+        return try PowerPeak.snapshot(from: reply)
     }
 
     // MARK: - OTA

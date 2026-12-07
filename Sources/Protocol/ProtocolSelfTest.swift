@@ -12,18 +12,14 @@ enum ProtocolSelfTest {
         var lines: [String] = []
         var passed = true
 
-        // 1. TEA：解密 DIS 原厂固件，校验和与容器头必须正确
-        if let raw = FirmwareCatalog.readBundled(FirmwareCatalog.disStock.fileName) {
-            do {
-                let plain = try NinebotTEA().decrypt(raw)
-                let header = String(data: plain.prefix(4), encoding: .ascii) ?? "????"
-                let okHeader = header == "RAW "
-                lines.append("TEA 解密：\(plain.count) 字节，头 \(header)，校验和 OK")
-                passed = passed && okHeader && plain.count == raw.count - 4
-            } catch {
-                lines.append("TEA 解密失败：\(error.localizedDescription)")
-                passed = false
-            }
+        // 1. TEA：把内置明文重新加密，必须与上游 .bin 的 SHA-256 完全一致
+        let asset = FirmwareCatalog.disStock
+        if let plain = FirmwareCatalog.readBundled(asset.plainFileName) {
+            let encrypted = NinebotTEA().encrypt(plain)
+            let plainOK = sha256Hex(plain) == asset.plainSha256
+            let binOK = sha256Hex(encrypted) == asset.sha256 && encrypted.count == asset.size
+            lines.append("TEA 重加密：\(plain.count) → \(encrypted.count) 字节，明文\(plainOK ? "OK" : "不符")，与原包\(binOK ? "一致" : "不一致")")
+            passed = passed && plainOK && binOK
         } else {
             lines.append("TEA 自检跳过：内置固件未找到")
             passed = false
