@@ -598,7 +598,7 @@ struct RootView: View {
                 SectionTitle(text: "TFT 彩屏", trailing: "板 0x23")
 
                 ActionButton(
-                    title: "恢复 TFT 原厂",
+                    title: model.profile == .f2z110 ? "写入临时 TFT 固件" : "恢复 TFT 原厂",
                     subtitle: FirmwareCatalog.tft(for: model.profile)?.label ?? "当前型号无内置 TFT 固件",
                     icon: "rectangle.on.rectangle",
                     enabled: canWrite && FirmwareCatalog.tft(for: model.profile) != nil

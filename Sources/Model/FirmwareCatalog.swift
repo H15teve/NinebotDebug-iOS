@@ -152,7 +152,7 @@ enum FirmwareCatalog {
     static let f2zTFT = FirmwareAsset(
         fileName: "F2Z_110MAX_TFT_v342.bin",
         sha256: "65973f1858607d63f0a0f2e98580fcb1f835e1afc5280c5bcfcae788775acfc1",
-        size: 1_791_552, label: "F2z 110 TFT 原厂 v342", thirdParty: false
+        size: 1_791_552, label: "F2z 110 TFT v342（临时固件）", thirdParty: false
     )
 
     static let f2zMaxStock = FirmwareAsset(
