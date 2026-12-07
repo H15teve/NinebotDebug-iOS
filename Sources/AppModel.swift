@@ -133,7 +133,7 @@ final class AppModel: ObservableObject {
         client.onScanFinished = { [weak self] in
             guard let self else { return }
             self.scanning = false
-            if !self.hits.isEmpty { self.showScanSheet = true }
+            self.showScanSheet = true
         }
         client.onBluetoothState = { [weak self] state in
             self?.bluetoothState = state

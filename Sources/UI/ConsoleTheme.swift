@@ -4,11 +4,11 @@ struct ConsoleBackground: View {
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [
-                    Color(red: 0.16, green: 0.36, blue: 0.78),
-                    Color(red: 0.27, green: 0.55, blue: 0.88),
-                    Color(red: 0.62, green: 0.76, blue: 0.92),
-                    Color(red: 0.87, green: 0.91, blue: 0.96),
+                stops: [
+                    .init(color: Color(red: 0.13, green: 0.31, blue: 0.72), location: 0.0),
+                    .init(color: Color(red: 0.21, green: 0.45, blue: 0.82), location: 0.42),
+                    .init(color: Color(red: 0.33, green: 0.57, blue: 0.87), location: 0.78),
+                    .init(color: Color(red: 0.47, green: 0.66, blue: 0.89), location: 1.0),
                 ],
                 startPoint: .top,
                 endPoint: .bottom

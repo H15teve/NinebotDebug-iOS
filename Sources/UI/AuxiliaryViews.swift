@@ -4,12 +4,13 @@ import UIKit
 private struct ConsoleListBackground: ViewModifier {
     func body(content: Content) -> some View {
         ZStack {
-            ConsoleBackground()
-            Color.black.opacity(0.18)
+            ConsoleBackground().ignoresSafeArea()
+            Color.black.opacity(0.18).ignoresSafeArea()
             content
                 .scrollContentBackground(.hidden)
                 .listStyle(.plain)
         }
+        .background(ConsoleBackground().ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .preferredColorScheme(.dark)
