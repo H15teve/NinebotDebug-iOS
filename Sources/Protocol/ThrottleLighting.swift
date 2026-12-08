@@ -99,26 +99,27 @@ enum ThrottleLighting {
 
     static func isSettingsReply(_ value: Data) -> Bool {
         guard validHeader(value, index: settingsIndex, payloadLength: 12) else { return false }
-        let enabled = value.u8(7) == 0 ? 0 : 1
-        return value.u8(7) <= 1
-            && value.u8(8) <= 100
-            && value.u8(9) <= vcuCanHandleAD
-            && value.u8(17) == marker
-            && (value.u8(9) != mcuHandle || (value.u16le(13) <= 255 && value.u16le(15) <= 255))
-            && (enabled == 0 || value.u16le(13) != value.u16le(15))
+        let enabled = value.u8(8)
+        return value.u8(7) == version
+            && enabled <= 1
+            && value.u8(9) <= 100
+            && value.u8(10) <= vcuCanHandleAD
+            && value.u8(18) == marker
+            && (value.u8(10) != mcuHandle || (value.u16le(14) <= 255 && value.u16le(16) <= 255))
+            && (enabled == 0 || value.u16le(14) != value.u16le(16))
     }
 
     static func settings(from value: Data) throws -> Settings {
         guard isSettingsReply(value) else { throw BLEError.message("F2 油门设置应答格式无效") }
         return Settings(
-            enabled: value.u8(7) != 0,
-            thresholdPercent: value.u8(8),
-            source: value.u8(9),
-            red: value.u8(10),
-            green: value.u8(11),
-            blue: value.u8(12),
-            releasedRaw: value.u16le(13),
-            fullThrottleRaw: value.u16le(15)
+            enabled: value.u8(8) != 0,
+            thresholdPercent: value.u8(9),
+            source: value.u8(10),
+            red: value.u8(11),
+            green: value.u8(12),
+            blue: value.u8(13),
+            releasedRaw: value.u16le(14),
+            fullThrottleRaw: value.u16le(16)
         )
     }
 
@@ -126,7 +127,7 @@ enum ThrottleLighting {
         guard validHeader(value, index: inputsIndex, payloadLength: 10) else { return false }
         return value.u8(7) == version
             && value.u8(8) <= 15
-            && value.u8(15) == marker
+            && value.u8(16) == marker
     }
 
     static func inputs(from value: Data) throws -> Inputs {

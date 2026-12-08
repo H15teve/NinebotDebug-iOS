@@ -857,7 +857,7 @@ final class VehicleBLEClient: NSObject {
                         continuation.resume(throwing: BLEError.message("车辆响应超时；连接已停止以确保状态确定"))
                         self.fail("车辆响应超时，已断开连接")
                     } else {
-                        continuation.resume(throwing: BLEError.message("车辆没有回应认证请求（密钥可能已过期）"))
+                        continuation.resume(throwing: BLEError.message("车辆没有回应（应答不匹配或固件不支持）"))
                         self.emitStatus("认证超时，连接保留；可删除本机密钥后重新配对")
                     }
                 }

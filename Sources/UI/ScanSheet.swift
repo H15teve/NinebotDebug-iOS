@@ -7,47 +7,37 @@ struct ScanSheet: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                ConsoleBackground()
-                List {
+            List {
+                Section {
                     Toggle("显示未命名的 BLE 设备", isOn: $showUnnamed)
-                        .tint(.white)
-                        .foregroundStyle(.white)
-                        .glassRow()
+                }
 
-                    if model.scanning {
-                        HStack(spacing: 10) {
-                            ProgressView().tint(.white)
-                            Text("正在扫描，请让仪表保持通电…")
-                                .font(.footnote)
-                                .foregroundStyle(.white.opacity(0.6))
-                        }
-                        .glassRow()
-                    }
-
-                    ForEach(displayHits) { hit in
-                        Button {
-                            model.connect(hit)
-                            dismiss()
-                        } label: {
-                            row(hit)
-                        }
-                        .glassRow()
-                    }
-
-                    if displayHits.isEmpty && !model.scanning {
-                        Text("没有发现车辆。缩短距离后重试；NBNavi 导航通道会被忽略。")
+                if model.scanning {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("正在扫描，请让仪表保持通电…")
                             .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.55))
-                            .glassRow()
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .scrollContentBackground(.hidden)
-                .listStyle(.plain)
+
+                ForEach(displayHits) { hit in
+                    Button {
+                        model.connect(hit)
+                        dismiss()
+                    } label: {
+                        row(hit)
+                    }
+                }
+
+                if displayHits.isEmpty && !model.scanning {
+                    Text("没有发现车辆。缩短距离后重试；NBNavi 导航通道会被忽略。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
             .navigationTitle("选择车辆")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("重新扫描") { model.startScan(unfiltered: showUnnamed) }
@@ -61,7 +51,7 @@ struct ScanSheet: View {
                 if model.hits.isEmpty { model.startScan() }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.appearance.colorScheme)
     }
 
     private var displayHits: [ScanHit] {
@@ -72,24 +62,19 @@ struct ScanSheet: View {
         HStack(spacing: 12) {
             Image(systemName: "scooter")
                 .font(.system(size: 18))
-                .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(Circle().fill(Color.white.opacity(0.12)))
+                .foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 2) {
                 if let label = hit.modelLabel {
-                    Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    Text(label).font(.subheadline.weight(.semibold))
                 }
                 Text(hit.name.isEmpty ? "(未命名)" : hit.name)
                     .font(.caption.monospaced())
-                    .foregroundStyle(hit.modelLabel == nil ? .white : .white.opacity(0.6))
+                    .foregroundStyle(hit.modelLabel == nil ? .primary : .secondary)
                 Text("\(hit.rssi) dBm · \(hit.shortIdentifier)")
                     .font(.caption2.monospaced())
-                    .foregroundStyle(.white.opacity(0.4))
+                    .foregroundStyle(.tertiary)
             }
             Spacer()
-            Image(systemName: "chevron.right")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.white.opacity(0.3))
         }
         .contentShape(Rectangle())
     }
@@ -113,44 +98,33 @@ struct DisclaimerView: View {
     @State private var agreed = false
 
     var body: some View {
-        ZStack {
-            ConsoleBackground()
-            VStack(alignment: .leading, spacing: 14) {
-                Text("固件写入免责声明")
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.top, 24)
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(DisclaimerCopy.points, id: \.self) { text in
-                            HStack(alignment: .top, spacing: 8) {
-                                Circle().fill(Color.orange).frame(width: 5, height: 5).padding(.top, 6)
-                                Text(text)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.white.opacity(0.8))
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("固件写入免责声明")
+                        .font(.title3.bold())
+                    ForEach(DisclaimerCopy.points, id: \.self) { text in
+                        HStack(alignment: .top, spacing: 8) {
+                            Circle().fill(Color.orange).frame(width: 5, height: 5).padding(.top, 6)
+                            Text(text).font(.footnote).fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .padding(16)
-                    .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.1)))
-                    .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color.white.opacity(0.22), lineWidth: 1))
+                    Toggle("我已阅读并理解上述风险，确认在自有车辆上操作", isOn: $agreed)
+                        .font(.footnote)
+                        .padding(.top, 6)
                 }
-
-                Toggle("我已阅读并理解上述风险，确认在自有车辆上操作", isOn: $agreed)
-                    .font(.system(size: 12))
-                    .tint(.white)
-                    .foregroundStyle(.white)
-
-                ConsoleButton(title: "进入应用", style: agreed ? .primary : .disabled) { onAccept() }
-                Button("退出") { onCancel() }
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.6))
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, 14)
+                .padding(20)
             }
-            .padding(.horizontal, 20)
+            .navigationTitle("免责声明")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("退出") { onCancel() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("进入应用") { onAccept() }.disabled(!agreed)
+                }
+            }
         }
         .preferredColorScheme(colorScheme)
     }
@@ -160,28 +134,19 @@ struct DisclaimerDocumentView: View {
     var colorScheme: ColorScheme? = nil
 
     var body: some View {
-        ZStack {
-            ConsoleBackground()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(DisclaimerCopy.points, id: \.self) { text in
-                        HStack(alignment: .top, spacing: 8) {
-                            Circle().fill(Color.orange).frame(width: 5, height: 5).padding(.top, 6)
-                            Text(text)
-                                .font(.footnote)
-                                .foregroundStyle(.white.opacity(0.8))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(DisclaimerCopy.points, id: \.self) { text in
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle().fill(Color.orange).frame(width: 5, height: 5).padding(.top, 6)
+                        Text(text).font(.footnote).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(18)
-                .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.1)))
-                .padding(16)
             }
+            .padding(20)
         }
         .navigationTitle("免责声明")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
         .preferredColorScheme(colorScheme)
     }
 }
