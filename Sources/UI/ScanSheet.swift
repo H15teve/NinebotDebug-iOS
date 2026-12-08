@@ -4,12 +4,26 @@ struct ScanSheet: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var showUnnamed = false
+    @State private var showNameAlert = false
+    @State private var nameDraft = ""
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
                     Toggle("显示未命名的 BLE 设备", isOn: $showUnnamed)
+                    Button {
+                        nameDraft = model.nameOverride
+                        showNameAlert = true
+                    } label: {
+                        HStack {
+                            Text("手动广播名")
+                            Spacer()
+                            Text(model.nameOverride.isEmpty ? "未设置" : model.nameOverride)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
 
                 if model.scanning {
@@ -49,6 +63,18 @@ struct ScanSheet: View {
             }
             .onAppear {
                 if model.hits.isEmpty { model.startScan() }
+            }
+            .alert("手动广播名", isPresented: $showNameAlert) {
+                TextField("例如 0WDAJ2436J0619", text: $nameDraft)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                Button("使用") {
+                    model.nameOverride = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                }
+                Button("清除", role: .destructive) { model.nameOverride = "" }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("广播里读不到 SN 时，在这里填车身铭牌上的 14/15 位序列号，连接后会用它派生密钥。")
             }
         }
         .preferredColorScheme(model.appearance.colorScheme)

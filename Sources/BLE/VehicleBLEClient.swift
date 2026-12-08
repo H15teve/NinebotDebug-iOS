@@ -14,9 +14,7 @@ struct ScanHit: Identifiable {
 
     var isVehicleCandidate: Bool {
         guard !name.isEmpty, !name.hasPrefix("NBNavi") else { return false }
-        if VehicleModelCatalog.isKnownSerial(name) { return true }
-        guard name.count == 15 else { return false }
-        return name.hasPrefix("0W") && name.allSatisfy { $0.isLetter || $0.isNumber }
+        return VehicleModelCatalog.looksLikeSerial(name)
     }
 
     var shortIdentifier: String {
@@ -191,10 +189,6 @@ final class VehicleBLEClient: NSObject {
         queue.async {
             self.finishScan()
             self.teardown(reason: nil)
-            guard !hit.name.isEmpty else {
-                self.fail("蓝牙广播名称不可用，无法派生 Encryption2 初始密钥")
-                return
-            }
             self.deviceName = hit.name
             self.peripheral = hit.peripheral
             hit.peripheral.delegate = self
@@ -981,6 +975,13 @@ extension VehicleBLEClient: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        // 广播里可能没有 local name；连上后系统通常能读到 GAP 名，优先用它派生密钥
+        if let gapName = peripheral.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+           VehicleModelCatalog.looksLikeSerial(gapName),
+           !VehicleModelCatalog.looksLikeSerial(deviceName) {
+            deviceName = gapName
+            emitLog("[BLE] 采用 GAP 名派生密钥：\(gapName)")
+        }
         emitStatus("蓝牙通道已连接，正在发现服务…")
         peripheral.discoverServices([Self.serviceNordic, Self.serviceNinebot])
     }
@@ -1078,6 +1079,10 @@ extension VehicleBLEClient: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     private func startHandshake() {
+        guard !deviceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            fail("没有拿到车辆广播名，无法派生 Encryption2 初始密钥。请在设备列表里长按手动输入 SN。")
+            return
+        }
         emitLog("[BLE] 用于派生密钥的广播名: \(deviceName) (\(deviceName.count) 字符)")
         do {
             encryption = try NinebotEncryption2(bluetoothName: deviceName)

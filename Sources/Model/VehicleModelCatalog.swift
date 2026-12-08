@@ -18,7 +18,7 @@ enum VehicleModelCatalog {
         ("0KDK", "F2z110 MAX"),
         ("0MDA", "Cz90"),
         ("26DA", "Fz1 60"),
-        ("36DC", "Fz3 30"),
+        ("36DC", "FZ330"),
         ("36DB", "Fz3 110"),
         ("3QDB", "Fz5 110"),
         ("4LDA", "Mz3 30"),
@@ -69,7 +69,16 @@ enum VehicleModelCatalog {
 
     static func isKnownSerial(_ serial: String?) -> Bool {
         let value = normalize(serial)
-        guard value.count == 15, value.allSatisfy({ $0.isLetter || $0.isNumber }) else { return false }
+        guard (14...15).contains(value.count),
+              value.allSatisfy({ $0.isLetter || $0.isNumber }) else { return false }
         return grouped[String(value.prefix(4))] != nil
+    }
+
+    /// 广播名像不像车辆 SN：14–15 位字母数字，且前四位在车型表里或形如 0Wxx
+    static func looksLikeSerial(_ value: String?) -> Bool {
+        let text = normalize(value)
+        guard (14...15).contains(text.count),
+              text.allSatisfy({ $0.isLetter || $0.isNumber }) else { return false }
+        return grouped[String(text.prefix(4))] != nil || text.hasPrefix("0W")
     }
 }

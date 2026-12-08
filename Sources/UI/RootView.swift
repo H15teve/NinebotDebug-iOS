@@ -400,12 +400,12 @@ struct RootView: View {
                     Button {
                         model.requestWrite(.lightingFirmware)
                     } label: {
-                        writeLabel("写入灯效固件 v6", "DIS v601 专用，刷完才有灯光设置", symbol: "lightbulb.led")
+                        writeLabel("写入灯效固件 v7", "DIS v601 专用，刷完才有灯光设置", symbol: "lightbulb.led")
                     }
                     .disabled(!canWrite)
                 }
 
-                if model.profile == .f2z110max {
+                if model.profile.hasRescue {
                     Button {
                         model.requestWrite(.disRescue)
                     } label: {
@@ -685,7 +685,7 @@ struct RootView: View {
         } header: {
             Text("灯光 · 油门爆闪")
         } footer: {
-            Text("需要先刷「灯效固件 v6」。松开点与全油门点必须不同才能启用；写入后请断电重启仪表。")
+            Text("需要先刷「灯效固件 v7」。松开点与全油门点必须不同才能启用；写入后请断电重启仪表。")
         }
     }
 

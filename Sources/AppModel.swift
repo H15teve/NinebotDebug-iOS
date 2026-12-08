@@ -60,6 +60,7 @@ final class AppModel: ObservableObject {
     // 扫描
     @Published var hits: [ScanHit] = []
     @Published var scanning = false
+    @Published var nameOverride = ""
     @Published var showScanSheet = false
     @Published var showDisclaimer = false
 
@@ -72,6 +73,7 @@ final class AppModel: ObservableObject {
     @Published var throttleLoaded = false
     @Published var throttleBusy = false
     @Published var lighting: LightingProtocol.Settings = LightingProtocol.defaults
+    @Published var lightingLoaded = false
     @Published var pBreathe = (r: 255, g: 105, b: 180)
     @Published var powerSample: PowerDiagnostic.Sample?
     @Published var powerPeak: PowerPeak.Snapshot?
@@ -123,6 +125,9 @@ final class AppModel: ObservableObject {
             self?.connected = false
             self?.authenticated = false
             self?.identity = nil
+            self?.lightingLoaded = false
+            self?.throttleLoaded = false
+            self?.throttleInputs = nil
             self?.status = reason
             self?.deviceMeta = "连接已断开"
             self?.appendLog("[BLE] \(reason)")
@@ -194,15 +199,23 @@ final class AppModel: ObservableObject {
     func connect(_ hit: ScanHit) {
         showScanSheet = false
         connectedDeviceID = hit.id
+        let override = nameOverride.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let target = override.isEmpty ? hit : ScanHit(
+            id: hit.id,
+            peripheral: hit.peripheral,
+            name: override,
+            rssi: hit.rssi,
+            manufacturerIds: hit.manufacturerIds
+        )
         lastDeviceID = hit.id
         lastDeviceName = hit.name
         UserDefaults.standard.set(hit.id.uuidString, forKey: "ninebot.lastDeviceID")
         UserDefaults.standard.set(hit.name, forKey: "ninebot.lastDeviceName")
-        deviceTitle = VehicleModelCatalog.displayName(hit.name) ?? (hit.name.isEmpty ? "Ninebot 车辆" : hit.name)
-        deviceMeta = "\(hit.name) · 正在连接"
+        deviceTitle = VehicleModelCatalog.displayName(target.name) ?? (target.name.isEmpty ? "Ninebot 车辆" : target.name)
+        deviceMeta = "\(target.name) · 正在连接"
         status = "正在连接…"
-        appendLog("[BLE] 连接 \(hit.name) (\(hit.shortIdentifier))")
-        client.connect(hit)
+        appendLog("[BLE] 连接 \(target.name) (\(target.shortIdentifier))")
+        client.connect(target)
     }
 
     func disconnect() {
@@ -210,6 +223,9 @@ final class AppModel: ObservableObject {
         connected = false
         authenticated = false
         identity = nil
+        lightingLoaded = false
+        throttleLoaded = false
+        throttleInputs = nil
         hasSavedKey = false
         deviceTitle = "未连接"
         deviceMeta = "点击「扫描车辆」查找附近的九号仪表"
@@ -399,7 +415,7 @@ final class AppModel: ObservableObject {
             alert = AlertState(title: "尚未认证", message: "请先完成 Encryption2 认证，再执行固件写入。")
             return
         }
-        guard !busy else { return }
+        guard !busy, validateSpecialFirmwareTarget(kind) else { return }
         let request = kind.describe(profile: profile,
                                     customDIS: customDIS,
                                     customTFT: customTFT)
@@ -424,8 +440,28 @@ final class AppModel: ObservableObject {
         )
     }
 
+    private func validateSpecialFirmwareTarget(_ kind: WriteKind) -> Bool {
+        let requiredCode: String
+        switch kind {
+        case .lightingFirmware:
+            guard profile == .mzmix2024 else { return false }
+            requiredCode = "0WDA"
+        case .disRescue:
+            guard profile.hasRescue else { return false }
+            requiredCode = "0KDK"
+        default:
+            return true
+        }
+        guard let serial = identity?.serial,
+              String(serial.prefix(4)).uppercased() == requiredCode else {
+            alert = AlertState(title: "车辆型号不匹配", message: "请连接并认证与该固件匹配的车辆。")
+            return false
+        }
+        return true
+    }
+
     private func executeWrite(_ kind: WriteKind) {
-        guard !busy else { return }
+        guard authenticated, !busy, validateSpecialFirmwareTarget(kind) else { return }
         busy = true
         progress = 0
         otaStartedAt = Date()
@@ -634,6 +670,10 @@ final class AppModel: ObservableObject {
 
     func calibrateThrottle(_ full: Bool) {
         guard let inputs = throttleInputs else { return }
+        guard inputs.valid(for: throttle.source) else {
+            alert = AlertState(title: "这一路没有数据", message: "当前输入来源（\(throttle.source)）无效，先换一个来源并拧油门确认读数在变。")
+            return
+        }
         let raw = inputs.value(for: throttle.source)
         if full { throttle.fullThrottleRaw = raw } else { throttle.releasedRaw = raw }
         throttle.enabled = false
@@ -652,15 +692,25 @@ final class AppModel: ObservableObject {
     // MARK: - 灯效 / 功率
 
     func readLighting() {
-        runExtra("读取灯效") { self.lighting = try await self.client.readLighting() }
+        runExtra("读取灯效") {
+            self.lighting = try await self.client.readLighting()
+            self.lightingLoaded = true
+        }
     }
 
     func writeLighting() {
+        guard lightingLoaded else {
+            alert = AlertState(title: "请先读取灯效", message: "不先读一遍就写入，会把另一组灯效覆盖成默认值。")
+            return
+        }
         runExtra("写入灯效") { self.lighting = try await self.client.writeLighting(self.lighting) }
     }
 
     func resetLighting() {
-        runExtra("恢复默认灯效") { self.lighting = try await self.client.resetLighting() }
+        runExtra("恢复默认灯效") {
+            self.lighting = try await self.client.resetLighting()
+            self.lightingLoaded = true
+        }
     }
 
     func setLightingMode(zone: Int, mode: Int) {
@@ -802,7 +852,7 @@ enum WriteKind {
         case .disVoltageStock: return "DIS 原厂 + 时间电压"
         case .disVoltageUnlock: return "DIS 显示解锁 + 时间电压"
         case .disRescue: return "DIS F2Z 救砖"
-        case .lightingFirmware: return "灯效固件 v6"
+        case .lightingFirmware: return "灯效固件 v7"
         case .tftStock: return "TFT 原厂"
         case .customDIS: return "自定义 DIS 固件"
         case .customTFT: return "自定义 TFT 固件"
