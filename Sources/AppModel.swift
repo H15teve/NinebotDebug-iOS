@@ -243,14 +243,8 @@ final class AppModel: ObservableObject {
         autoSelectProfile(for: identity.serial)
         appendLog("[ID] SN=\(identity.serial) savedKey=\(identity.savedKey) auth=\(Hex.string(Data(identity.authParameter)))")
         status = identity.savedKey ? "已读取车辆身份，可使用已保存密钥登录" : "已读取车辆身份，需要临时配对"
-        if identity.savedKey, hasSavedKey {
-            // 安卓是人点按钮才发认证帧；这里至少等 700ms，别跟初帧挤在一起。
-            Task {
-                try? await Task.sleep(nanoseconds: 700_000_000)
-                guard self.connected, self.identity != nil else { return }
-                self.loginWithSavedKey()
-            }
-        }
+        // 不自动登录：车端可能已换密钥，自动发 0x5D 会占住请求槽，
+        // 还会把连接拖到车端主动断开，导致来不及配对。
     }
 
     private func autoSelectProfile(for serial: String) {
@@ -275,16 +269,24 @@ final class AppModel: ObservableObject {
     // MARK: - 认证
 
     func loginWithSavedKey() {
+        guard !busy else { return }
         guard let identity, let device = connectedDeviceID else { return }
+        guard connected else {
+            alert = AlertState(title: "连接已断开", message: "请重新连接车辆后再认证。")
+            return
+        }
         guard let key = keyStore.load(for: device) else {
             alert = AlertState(title: "没有本机密钥", message: "这台手机没有保存该车辆的 BLE 密钥，请先执行临时配对。")
             return
         }
+        busy = true
+        client.cancelPendingRequest()
         status = "正在使用本机保存的密钥认证…"
         Task {
+            defer { busy = false }
             do {
                 try await client.login(key: key)
-                if let device = connectedDeviceID { keyStore.touch(for: device) }
+                keyStore.touch(for: device)
                 refreshSavedKeys()
                 authenticated = true
                 status = "认证成功，可以执行固件操作"
@@ -313,6 +315,7 @@ final class AppModel: ObservableObject {
     }
 
     private func executePairing() {
+        guard connected, !busy else { return }
         guard let device = connectedDeviceID, let identity else { return }
         busy = true
         status = "正在准备临时配对…"
@@ -331,7 +334,7 @@ final class AppModel: ObservableObject {
                 authenticated = true
                 status = "配对成功，密钥已保存到 Keychain"
                 appendLog("[PAIR] 临时配对成功，密钥已写入 Keychain")
-                alert = AlertState(title: "配对成功", message: "车辆密钥已保存。下次连接会自动使用本机密钥认证。")
+                alert = AlertState(title: "配对成功", message: "车辆密钥已保存。下次连接后，点「使用本机密钥登录」完成认证。")
             } catch {
                 status = error.localizedDescription
                 appendLog("[PAIR] 失败：\(error.localizedDescription)")

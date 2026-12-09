@@ -283,6 +283,15 @@ final class VehicleBLEClient: NSObject {
         return vehicle
     }
 
+    /// 取消当前挂起的请求，让配对/登录可以立刻抢到通道
+    func cancelPendingRequest(_ reason: String = "已取消上一条请求") {
+        queue.async {
+            guard self.pending != nil else { return }
+            self.writeQueue.removeAll()
+            self.completePending(with: .failure(BLEError.message(reason)))
+        }
+    }
+
     func login(key: [UInt8]) async throws {
         guard let identity else { throw BLEError.message("尚未读取到车辆身份") }
         guard identity.savedKey else {
@@ -305,6 +314,10 @@ final class VehicleBLEClient: NSObject {
 
     func pair() async throws -> [UInt8] {
         guard let identity else { throw BLEError.message("尚未读取到车辆身份") }
+        guard encryption != nil else {
+            throw BLEError.message("连接已断开（会话丢失），请重新连接后再配对")
+        }
+        cancelPendingRequest()
         let secret = NinebotEncryption2.randomBytes(32)
         try await runOnQueue {
             try self.encryption?.establish(password: Array(secret[0..<16]), auth: identity.authParameter)
