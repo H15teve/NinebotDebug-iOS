@@ -619,6 +619,11 @@ final class AppModel: ObservableObject {
 
     func writeThrottle() {
         guard authenticated, !throttleBusy else { return }
+        if throttle.enabled && throttle.thresholdPercent >= 100 {
+            alert = AlertState(title: "阈值 100% 不会触发",
+                               message: "固件判断的是 raw*100 > 阈值*峰值，阈值 100% 时永远不成立。建议设 30–80%。")
+            return
+        }
         do { _ = try throttle.validated() } catch {
             alert = AlertState(title: "参数无效", message: error.localizedDescription)
             return
@@ -678,7 +683,16 @@ final class AppModel: ObservableObject {
             return
         }
         let raw = inputs.value(for: throttle.source)
-        if full { throttle.fullThrottleRaw = raw } else { throttle.releasedRaw = raw }
+        if full {
+            if raw <= throttle.releasedRaw {
+                alert = AlertState(title: "全油门点必须大于松开点",
+                                   message: "当前读数 \(raw)，松开点是 \(throttle.releasedRaw)。请把油门拧到底再点「记录全油门」。")
+                return
+            }
+            throttle.fullThrottleRaw = raw
+        } else {
+            throttle.releasedRaw = raw
+        }
         throttle.enabled = false
         appendLog("[F2] 记录\(full ? "全油门" : "松开")点：\(raw)")
     }
