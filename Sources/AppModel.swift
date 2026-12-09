@@ -254,6 +254,7 @@ final class AppModel: ObservableObject {
         case "0WDA": target = .untested
         case "4LDA", "4LDB": target = .mz3_30
         case "36DC": target = .fz330
+        case "0MDA": target = .cz90
         case "2PDE": target = .mzmix25
         case "1RDA", "1RDF": target = .mmax2
         case "0KDK": target = .f2z110
@@ -444,19 +445,23 @@ final class AppModel: ObservableObject {
     }
 
     private func validateSpecialFirmwareTarget(_ kind: WriteKind) -> Bool {
-        let requiredCode: String
+        let requiredCodes: Set<String>
         switch kind {
         case .lightingFirmware:
             guard profile == .mzmix2024 else { return false }
-            requiredCode = "0WDA"
+            requiredCodes = ["0WDA"]
         case .disRescue:
             guard profile.hasRescue else { return false }
-            requiredCode = "0KDK"
+            requiredCodes = ["0KDK"]
+        case .disStock where profile == .cz90, .disSpeed where profile == .cz90:
+            requiredCodes = ["0MDA"]
+        case .tftStock where profile == .mz3_30:
+            requiredCodes = ["4LDA", "4LDB"]
         default:
             return true
         }
         guard let serial = identity?.serial,
-              String(serial.prefix(4)).uppercased() == requiredCode else {
+              requiredCodes.contains(String(serial.prefix(4)).uppercased()) else {
             alert = AlertState(title: "车辆型号不匹配", message: "请连接并认证与该固件匹配的车辆。")
             return false
         }

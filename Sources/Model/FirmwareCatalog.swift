@@ -5,6 +5,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
     case untested = "未测试固件"
     case mz3_30 = "MZ3 30"
     case fz330 = "FZ330"
+    case cz90 = "Cz90"
     case mmax2 = "Mmax2 110P"
     case mzmix25 = "MZ MIX 25"
     case f2z110 = "F2z 110"
@@ -15,7 +16,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
     var isMzMix: Bool { self == .mzmix2024 || self == .untested }
     var hasVoltageOptions: Bool { isMzMix }
     /// 2.7.9 起：TFT v342 属于 F2z 110；F2z 110 Max 没有 TFT，也没有救砖包。
-    var hasTFT: Bool { isMzMix || self == .f2z110 }
+    var hasTFT: Bool { isMzMix || self == .f2z110 || self == .mz3_30 }
     var hasRescue: Bool { self == .f2z110 }
 
     var subtitle: String {
@@ -24,6 +25,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
         case .untested: return "修正电压源 0x33"
         case .mz3_30: return "Mz3 30 v2.37.8412"
         case .fz330: return "FZ330 DIS 61358"
+        case .cz90: return "Cz90 DIS v1323"
         case .mmax2: return "Mmax2 110P v6.4.1"
         case .mzmix25: return "MZ MIX 25 v3.1.5"
         case .f2z110: return "F2z 110 v865"
@@ -32,7 +34,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
     }
 
     var isThirdPartySpeed: Bool {
-        self == .mmax2 || self == .mzmix25
+        self == .mmax2 || self == .mzmix25 || self == .cz90
     }
 }
 
@@ -219,11 +221,33 @@ enum FirmwareCatalog {
 
     // MARK: - 选择
 
+    static let cz90Stock = FirmwareAsset(
+        fileName: "CZ90_DIS_v1323_stock.bin",
+        sha256: "9d214c1871fc2f4217e8e72eb7333d0ec6d1dfb6f70e89661e22c0fe2106c88d",
+        plainSha256: "8353c82b25027628ad29e04513b68507a7e497ed3da113e5459512404b0fc219",
+        size: 438_024, label: "Cz90 DIS v1323 原厂", thirdParty: false
+    )
+
+    static let cz90Speed = FirmwareAsset(
+        fileName: "CZ90_DIS_v1323_speed.bin",
+        sha256: "657e0498c52c3b9372eb41b84afc8543b04ec82545c63aaaa23d6df0c9bae927",
+        plainSha256: "6c63cccad601be4c2c7ea2e54a4a56245835993a14377b36582335bdaa58903e",
+        size: 438_024, label: "Cz90 DIS v1323 显示解速（第三方上传）", thirdParty: true
+    )
+
+    static let mz3StockTft = FirmwareAsset(
+        fileName: "MZ3_30_TFT_v607_stock.bin",
+        sha256: "3b5a729d2f7977b278bd0588fa9f93934cd593255ccc00df68ff369f127c4034",
+        plainSha256: "dbeebd90d0359615e3e4f72d88ad801ffaf661161943cfe278b97d46afef039c",
+        size: 4_019_008, label: "MZ3 30 TFT 原厂 v607（v2.5.15）", thirdParty: false
+    )
+
     static func stock(for profile: FirmwareProfile) -> FirmwareAsset {
         switch profile {
         case .mzmix2024, .untested: return disStock
         case .mz3_30: return mz3Original
         case .fz330: return fz330Stock
+        case .cz90: return cz90Stock
         case .mmax2: return mmax2Stock
         case .mzmix25: return mzmix25Stock
         case .f2z110: return f2zStock
@@ -236,6 +260,7 @@ enum FirmwareCatalog {
         case .mzmix2024, .untested: return disSpeed
         case .mz3_30: return mz3Speed
         case .fz330: return fz330Speed
+        case .cz90: return cz90Speed
         case .mmax2: return mmax2Speed
         case .mzmix25: return mzmix25Speed
         case .f2z110: return f2zSpeed
@@ -253,6 +278,7 @@ enum FirmwareCatalog {
 
     static func tft(for profile: FirmwareProfile) -> FirmwareAsset? {
         if profile == .f2z110 { return f2zTft }
+        if profile == .mz3_30 { return mz3StockTft }
         return profile.hasTFT ? tftStock : nil
     }
 

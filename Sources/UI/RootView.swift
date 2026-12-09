@@ -26,7 +26,7 @@ struct RootView: View {
                 connectionSection
                 authSection
                 writeSection
-                if model.authenticated, model.profile.hasTFT {
+                if model.profile.hasTFT {
                     tftSection
                 } else if model.authenticated, model.profile == .f2z110max {
                     tftUnavailableSection
@@ -434,22 +434,13 @@ struct RootView: View {
                     .disabled(!canWrite)
                 }
 
-                Button {
-                    importingDIS = true
-                } label: {
-                    Label {
-                        Text(model.customDIS.map { "自定义 DIS：\($0.name)" } ?? "选择自定义 DIS 文件")
-                    } icon: {
-                        IconTile(symbol: "folder")
-                    }
-                }
-
                 if model.customDIS != nil {
                     Button(role: .destructive) {
                         model.requestWrite(.customDIS)
                     } label: {
                         Label("写入自定义 DIS", systemImage: "exclamationmark.triangle")
                     }
+                    .disabled(!canWrite)
                 }
             } else {
                 HStack(spacing: 10) {
@@ -457,6 +448,17 @@ struct RootView: View {
                     Text("完成认证后解锁写入").foregroundStyle(.secondary)
                 }
             }
+
+            Button {
+                importingDIS = true
+            } label: {
+                Label {
+                    Text(model.customDIS.map { "自定义 DIS：\($0.name)" } ?? "选择自定义 DIS 文件")
+                } icon: {
+                    IconTile(symbol: "folder")
+                }
+            }
+            .disabled(model.busy)
 
             NavigationLink {
                 FirmwareHashView(model: model)
@@ -485,7 +487,7 @@ struct RootView: View {
                      ? "内置固件已按上游 SHA-256 校验；写入前两次确认，过程中保持 App 在前台。"
                      : "协议自检未通过，写入不可用（在「关于」里运行）。")
             } else {
-                Text("可以先选好固件型号，认证后即可写入。")
+                Text("可以先选择固件型号或本地文件，认证后才能写入。")
             }
         }
     }
@@ -514,7 +516,7 @@ struct RootView: View {
             Button {
                 model.requestWrite(.tftStock)
             } label: {
-                writeLabel("恢复 TFT 原厂",
+                writeLabel(model.profile == .f2z110 ? "写入临时 TFT 固件" : "恢复 TFT 原厂",
                            FirmwareCatalog.tft(for: model.profile)?.fileName,
                            symbol: "rectangle.on.rectangle")
             }
@@ -530,12 +532,15 @@ struct RootView: View {
                 }
             }
 
-            if model.customTFT != nil {
+            .disabled(model.busy)
+
+            if model.authenticated, model.customTFT != nil {
                 Button(role: .destructive) {
                     model.requestWrite(.customTFT)
                 } label: {
                     Label("写入自定义 TFT", systemImage: "exclamationmark.octagon")
                 }
+                .disabled(!canWrite)
             }
         } header: {
             Text("TFT · 板 0x23")

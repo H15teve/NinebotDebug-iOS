@@ -965,26 +965,30 @@ extension VehicleBLEClient: CBCentralManagerDelegate, CBPeripheralDelegate {
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
+        guard scanning else { return }
         let advertised = (advertisementData[CBAdvertisementDataLocalNameKey] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = (advertised?.isEmpty == false ? advertised : peripheral.name) ?? ""
-        var manufacturers: [Int] = []
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let peripheralName = peripheral.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let previous = scanHits[peripheral.identifier]
+        let previousName = previous?.name ?? ""
+        let candidates = [advertised, previousName, peripheralName]
+        let name = candidates.first(where: { VehicleModelCatalog.looksLikeSerial($0) })
+            ?? candidates.first(where: { !$0.isEmpty }) ?? ""
+        var manufacturers = Set(previous?.manufacturerIds ?? [])
         if let data = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
            data.count >= 2 {
-            manufacturers.append(Int(data[0]) | (Int(data[1]) << 8))
+            manufacturers.insert(Int(data[0]) | (Int(data[1]) << 8))
         }
         let hit = ScanHit(
             id: peripheral.identifier,
             peripheral: peripheral,
             name: name,
             rssi: RSSI.intValue,
-            manufacturerIds: manufacturers
+            manufacturerIds: manufacturers.sorted()
         )
-        queue.async {
-            self.scanHits[hit.id] = hit
-            let snapshot = Array(self.scanHits.values).sorted { $0.rssi > $1.rssi }
-            DispatchQueue.main.async { self.onScanUpdate?(snapshot) }
-        }
+        scanHits[hit.id] = hit
+        let snapshot = Array(scanHits.values).sorted { $0.rssi > $1.rssi }
+        DispatchQueue.main.async { self.onScanUpdate?(snapshot) }
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
