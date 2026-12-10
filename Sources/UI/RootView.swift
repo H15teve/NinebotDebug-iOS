@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 struct RootView: View {
     @StateObject private var model = AppModel()
@@ -13,8 +12,6 @@ struct RootView: View {
         version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
         build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
     )
-    @State private var importingDIS = false
-    @State private var importingTFT = false
 
     var body: some View {
         NavigationStack {
@@ -26,11 +23,7 @@ struct RootView: View {
                 connectionSection
                 authSection
                 writeSection
-                if model.profile.hasTFT {
-                    tftSection
-                } else if model.authenticated, model.profile == .f2z110max {
-                    tftUnavailableSection
-                }
+                tftSection
                 if model.canUseMz3Display {
                     mz3Section
                 }
@@ -50,12 +43,6 @@ struct RootView: View {
             .navigationTitle("No.9调试")
             .alert(item: $model.alert) { state in
                 Alert(title: Text(state.title), message: Text(state.message), dismissButton: .default(Text("好")))
-            }
-            .fileImporter(isPresented: $importingDIS, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
-                handleImport(result, isTFT: false)
-            }
-            .fileImporter(isPresented: $importingTFT, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
-                handleImport(result, isTFT: true)
             }
             .onAppear { model.verifyProfile() }
         }
@@ -455,7 +442,7 @@ struct RootView: View {
             }
 
             Button {
-                importingDIS = true
+                DocumentPicker.present { url in handleImport(url, isTFT: false) }
             } label: {
                 Label {
                     Text(model.customDIS.map { "自定义 DIS：\($0.name)" } ?? "选择自定义 DIS 文件")
@@ -516,19 +503,23 @@ struct RootView: View {
 
     // MARK: - TFT
 
+    /// 所有车型都显示：没有内置 TFT 的车型（Mmax2 110P、F2z 110 Max、FZ330、Cz90）只少「恢复原厂」这一项，
+    /// 自定义文件照样可以选、可以写。
     private var tftSection: some View {
         Section {
-            Button {
-                model.requestWrite(.tftStock)
-            } label: {
-                writeLabel(model.profile == .f2z110 ? "写入临时 TFT 固件" : "恢复 TFT 原厂",
-                           FirmwareCatalog.tft(for: model.profile)?.fileName,
-                           symbol: "rectangle.on.rectangle")
+            if model.profile.hasTFT {
+                Button {
+                    model.requestWrite(.tftStock)
+                } label: {
+                    writeLabel(model.profile == .f2z110 ? "写入临时 TFT 固件" : "恢复 TFT 原厂",
+                               FirmwareCatalog.tft(for: model.profile)?.fileName,
+                               symbol: "rectangle.on.rectangle")
+                }
+                .disabled(!canWrite)
             }
-            .disabled(!canWrite)
 
             Button {
-                importingTFT = true
+                DocumentPicker.present { url in handleImport(url, isTFT: true) }
             } label: {
                 Label {
                     Text(model.customTFT.map { "自定义 TFT：\($0.name)" } ?? "选择自定义 TFT 文件")
@@ -536,7 +527,6 @@ struct RootView: View {
                     IconTile(symbol: "folder")
                 }
             }
-
             .disabled(model.busy)
 
             if model.authenticated, model.customTFT != nil {
@@ -550,17 +540,14 @@ struct RootView: View {
         } header: {
             Text("TFT · 板 0x23")
         } footer: {
-            Text("TFT 写错可能导致仪表无法启动。")
-        }
-    }
-
-    private var tftUnavailableSection: some View {
-        Section {
-            Text("F2z 110 Max 没有 TFT 资产，只提供 DIS 2401 原厂与显示解锁。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        } header: {
-            Text("TFT")
+            VStack(alignment: .leading, spacing: 4) {
+                if model.profile == .f2z110max {
+                    Text("F2z 110 Max 没有 TFT 资产，只提供 DIS 2401 原厂与显示解锁。")
+                } else if !model.profile.hasTFT {
+                    Text("\(model.profile.rawValue) 没有内置 TFT 固件，这里只能选自定义文件；请确认它就是这块屏的。")
+                }
+                Text("TFT 写错可能导致仪表无法启动。")
+            }
         }
     }
 
@@ -946,23 +933,18 @@ struct RootView: View {
 
     // MARK: - 文件导入
 
-    private func handleImport(_ result: Result<[URL], Error>, isTFT: Bool) {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            do {
-                let data = try FirmwareCatalog.loadExternal(url: url)
-                if isTFT {
-                    model.customTFT = CustomFirmware(name: url.lastPathComponent, data: data)
-                } else {
-                    model.customDIS = CustomFirmware(name: url.lastPathComponent, data: data)
-                }
-                model.appendLog("[FW] 加载\(isTFT ? "TFT" : "DIS") \(url.lastPathComponent) (\(data.count) 字节)")
-            } catch {
-                model.alert = AlertState(title: "无法读取文件", message: error.localizedDescription)
+    /// DocumentPicker 回调（主线程）。文件原样交给 FirmwareCatalog.loadExternal：非空且大小是 8 的倍数。
+    private func handleImport(_ url: URL, isTFT: Bool) {
+        do {
+            let data = try FirmwareCatalog.loadExternal(url: url)
+            if isTFT {
+                model.customTFT = CustomFirmware(name: url.lastPathComponent, data: data)
+            } else {
+                model.customDIS = CustomFirmware(name: url.lastPathComponent, data: data)
             }
-        case .failure(let error):
-            model.alert = AlertState(title: "选择文件失败", message: error.localizedDescription)
+            model.appendLog("[FW] 加载\(isTFT ? "TFT" : "DIS") \(url.lastPathComponent) (\(data.count) 字节)")
+        } catch {
+            model.alert = AlertState(title: "无法读取文件", message: error.localizedDescription)
         }
     }
 }
