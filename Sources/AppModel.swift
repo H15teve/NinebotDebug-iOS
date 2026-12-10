@@ -78,6 +78,7 @@ final class AppModel: ObservableObject {
     @Published var powerSample: PowerDiagnostic.Sample?
     @Published var powerPeak: PowerPeak.Snapshot?
     @Published var extraBusy = false
+    @Published private(set) var mz3SpeedDisplay: Mz3SpeedDisplay?
     @Published var lastDeviceID: UUID?
     @Published var lastDeviceName = ""
     @Published var profile: FirmwareProfile = .untested
@@ -125,6 +126,7 @@ final class AppModel: ObservableObject {
             self?.connected = false
             self?.authenticated = false
             self?.identity = nil
+            self?.mz3SpeedDisplay = nil
             self?.lightingLoaded = false
             self?.throttleLoaded = false
             self?.throttleInputs = nil
@@ -188,6 +190,7 @@ final class AppModel: ObservableObject {
             return
         }
         showScanSheet = false
+        mz3SpeedDisplay = nil
         connectedDeviceID = id
         deviceTitle = VehicleModelCatalog.displayName(lastDeviceName) ?? lastDeviceName
         deviceMeta = "\(lastDeviceName) · 正在直连"
@@ -198,6 +201,7 @@ final class AppModel: ObservableObject {
 
     func connect(_ hit: ScanHit) {
         showScanSheet = false
+        mz3SpeedDisplay = nil
         connectedDeviceID = hit.id
         let override = nameOverride.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let target = override.isEmpty ? hit : ScanHit(
@@ -223,6 +227,7 @@ final class AppModel: ObservableObject {
         connected = false
         authenticated = false
         identity = nil
+        mz3SpeedDisplay = nil
         lightingLoaded = false
         throttleLoaded = false
         throttleInputs = nil
@@ -386,6 +391,8 @@ final class AppModel: ObservableObject {
             FirmwareCatalog.voltage(for: profile, stock: false),
             FirmwareCatalog.rescue(for: profile),
             FirmwareCatalog.tft(for: profile),
+            profile == .mz3_30 ? FirmwareCatalog.mz3SpeedToggle : nil,
+            profile == .mz3_30 ? FirmwareCatalog.mz3TftEgg : nil,
         ].compactMap { $0 }
 
         checks = [:]
@@ -419,8 +426,11 @@ final class AppModel: ObservableObject {
             alert = AlertState(title: "尚未认证", message: "请先完成 Encryption2 认证，再执行固件写入。")
             return
         }
-        guard !busy, validateSpecialFirmwareTarget(kind) else { return }
-        let request = kind.describe(profile: profile,
+        guard !busy, !extraBusy, validateSpecialFirmwareTarget(kind) else { return }
+        let selectedProfile = profile
+        let selectedDevice = connectedDeviceID
+        let selectedSerial = identity?.serial
+        let request = kind.describe(profile: selectedProfile,
                                     customDIS: customDIS,
                                     customTFT: customTFT)
         confirm = ConfirmState(
@@ -434,10 +444,18 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     self.confirm = ConfirmState(
                         title: "二次确认",
-                        message: "写入前请确认目标车型为【\(self.profile.rawValue)】，车辆电量充足且不要断电。写错板型或断电可能导致仪表无法启动。",
+                        message: "写入前请确认目标车型为【\(selectedProfile.rawValue)】，车辆电量充足且不要断电。写错板型或断电可能导致仪表无法启动。",
                         confirmLabel: "确认写入",
                         destructive: true,
-                        onConfirm: { [weak self] in self?.executeWrite(kind) }
+                        onConfirm: { [weak self] in
+                            guard let self else { return }
+                            guard self.profile == selectedProfile, self.connectedDeviceID == selectedDevice,
+                                  self.identity?.serial == selectedSerial else {
+                                self.alert = AlertState(title: "车辆或固件方案已改变", message: "请重新选择要写入的固件。")
+                                return
+                            }
+                            self.executeWrite(kind)
+                        }
                     )
                 }
             }
@@ -455,6 +473,9 @@ final class AppModel: ObservableObject {
             requiredCodes = ["0KDK"]
         case .disStock where profile == .cz90, .disSpeed where profile == .cz90:
             requiredCodes = ["0MDA"]
+        case .mz3SpeedToggleFirmware, .mz3TftEgg:
+            guard profile == .mz3_30 else { return false }
+            requiredCodes = ["4LDA", "4LDB"]
         case .tftStock where profile == .mz3_30:
             requiredCodes = ["4LDA", "4LDB"]
         default:
@@ -469,7 +490,7 @@ final class AppModel: ObservableObject {
     }
 
     private func executeWrite(_ kind: WriteKind) {
-        guard authenticated, !busy, validateSpecialFirmwareTarget(kind) else { return }
+        guard authenticated, !busy, !extraBusy, validateSpecialFirmwareTarget(kind) else { return }
         busy = true
         progress = 0
         otaStartedAt = Date()
@@ -505,11 +526,12 @@ final class AppModel: ObservableObject {
                     }
                 }
                 switch kind {
-                case .tftStock, .customTFT:
+                case .tftStock, .mz3TftEgg, .customTFT:
                     try await client.writeTFT(firmware: firmware, onStage: onStage, onProgress: onProgress)
                 default:
                     try await client.writeDIS(firmware: firmware, onStage: onStage, onProgress: onProgress)
                 }
+                mz3SpeedDisplay = nil
                 progress = 1
                 stage = "写入完成"
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -840,6 +862,42 @@ final class AppModel: ObservableObject {
         }
     }
 
+    var canUseMz3Display: Bool {
+        authenticated && profile == .mz3_30
+            && identity.map { Mz3SpeedDisplay.isSupportedSerial($0.serial) } == true
+    }
+
+    func readMz3Speed() {
+        updateMz3Speed(nil)
+    }
+
+    func toggleMz3Speed() {
+        guard let state = mz3SpeedDisplay else { return }
+        updateMz3Speed(state == .actual ? .limited : .actual)
+    }
+
+    private func updateMz3Speed(_ requested: Mz3SpeedDisplay?) {
+        guard canUseMz3Display, !busy, !extraBusy else { return }
+        let device = connectedDeviceID
+        let serial = identity?.serial
+        busy = true
+        extraBusy = true
+        Task {
+            defer { busy = false; extraBusy = false }
+            do {
+                let state = try await client.updateMz3SpeedDisplay(requested)
+                guard canUseMz3Display, connectedDeviceID == device, identity?.serial == serial else { return }
+                mz3SpeedDisplay = state
+                status = state == .actual ? "显示实际速度" : "使用原厂表显"
+                appendLog("[MZ3] \(status)")
+            } catch {
+                mz3SpeedDisplay = nil
+                status = error.localizedDescription
+                alert = AlertState(title: "速度显示操作失败", message: error.localizedDescription)
+            }
+        }
+    }
+
     // MARK: - 日志
 
     func appendLog(_ text: String) {
@@ -863,6 +921,8 @@ enum WriteKind {
     case disVoltageUnlock
     case disRescue
     case lightingFirmware
+    case mz3SpeedToggleFirmware
+    case mz3TftEgg
     case tftStock
     case customDIS
     case customTFT
@@ -875,6 +935,8 @@ enum WriteKind {
         case .disVoltageUnlock: return "DIS 显示解锁 + 时间电压"
         case .disRescue: return "DIS F2Z 救砖"
         case .lightingFirmware: return "灯效固件 v7"
+        case .mz3SpeedToggleFirmware: return "MZ3 可控速度显示 DIS"
+        case .mz3TftEgg: return "MZ3 TFT 彩蛋版"
         case .tftStock: return "TFT 原厂"
         case .customDIS: return "自定义 DIS 固件"
         case .customTFT: return "自定义 TFT 固件"
@@ -904,6 +966,14 @@ enum WriteKind {
             let asset = FirmwareCatalog.voltage(for: profile, stock: stock)
             return Description(title: asset?.label ?? "时间电压固件",
                                message: "\(asset?.fileName ?? "")\n\nV1 使用原电压源 0xB1；V2 使用与保护板一致的 0x33。")
+        case .mz3SpeedToggleFirmware:
+            let asset = FirmwareCatalog.mz3SpeedToggle
+            return Description(title: asset.label,
+                               message: "\(asset.fileName)\n将写入 MZ3 30 的 DIS 板（0x01）。")
+        case .mz3TftEgg:
+            let asset = FirmwareCatalog.mz3TftEgg
+            return Description(title: asset.label,
+                               message: "\(asset.fileName)\n将写入 MZ3 30 的 TFT 板（0x23）。仪表菜单开关需配套 DIS。")
         case .lightingFirmware:
             let asset = FirmwareCatalog.lightingFirmware
             return Description(
@@ -943,6 +1013,10 @@ enum WriteKind {
                 throw BLEError.message("当前型号没有时间电压固件")
             }
             return try FirmwareCatalog.load(asset)
+        case .mz3SpeedToggleFirmware:
+            return try FirmwareCatalog.load(FirmwareCatalog.mz3SpeedToggle)
+        case .mz3TftEgg:
+            return try FirmwareCatalog.load(FirmwareCatalog.mz3TftEgg)
         case .lightingFirmware:
             return try FirmwareCatalog.load(FirmwareCatalog.lightingFirmware)
         case .disRescue:

@@ -579,6 +579,49 @@ final class VehicleBLEClient: NSObject {
         return try PowerPeak.snapshot(from: reply)
     }
 
+    // MARK: - MZ3 速度显示
+
+    func updateMz3SpeedDisplay(_ requested: Mz3SpeedDisplay?) async throws -> Mz3SpeedDisplay {
+        let session = try await runOnQueue { try self.requireMz3DisplaySession() }
+        if let requested {
+            _ = try await performRequest(initial: false, timeout: 3,
+                                         predicate: Mz3SpeedDisplay.isWriteAck,
+                                         teardownOnTimeout: false) {
+                try self.sendMz3DisplayRequest(in: session, command: 0x02, data: requested.payload)
+            }
+            try await Task.sleep(nanoseconds: 150_000_000)
+        }
+
+        let reply = try await performRequest(initial: false, timeout: 3,
+                                             predicate: Mz3SpeedDisplay.isReadReply,
+                                             teardownOnTimeout: false) {
+            try self.sendMz3DisplayRequest(in: session, command: 0x01, data: Data([0x02]))
+        }
+        guard let state = Mz3SpeedDisplay.state(from: reply) else {
+            throw BLEError.message("未收到可控速度显示固件的状态，请确认仪表已写入配套 DIS 固件")
+        }
+        if let requested, requested != state {
+            throw BLEError.message("速度显示回读与写入值不一致")
+        }
+        return state
+    }
+
+    private func requireMz3DisplaySession() throws -> NinebotEncryption2 {
+        guard authenticated, !busy, let encryption, let serial = identity?.serial,
+              Mz3SpeedDisplay.isSupportedSerial(serial) else {
+            throw BLEError.message("请连接并认证 MZ3 30，等待当前写入结束后再操作")
+        }
+        return encryption
+    }
+
+    private func sendMz3DisplayRequest(in session: NinebotEncryption2, command: Int, data: Data) throws {
+        guard try requireMz3DisplaySession() === session else {
+            throw BLEError.message("蓝牙会话已改变，请重新读取速度显示状态")
+        }
+        try sendEncryptedRequest(Self.buildBoardPlainFrame(board: Self.disBoardId, command: command,
+                                                          index: Mz3SpeedDisplay.register, data: data))
+    }
+
     // MARK: - OTA
 
     func writeDIS(

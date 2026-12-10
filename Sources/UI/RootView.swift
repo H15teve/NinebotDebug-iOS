@@ -31,6 +31,9 @@ struct RootView: View {
                 } else if model.authenticated, model.profile == .f2z110max {
                     tftUnavailableSection
                 }
+                if model.canUseMz3Display {
+                    mz3Section
+                }
                 if model.authenticated {
                     lightSection
                 }
@@ -322,6 +325,8 @@ struct RootView: View {
             FirmwareCatalog.voltage(for: model.profile, stock: false),
             FirmwareCatalog.rescue(for: model.profile),
             FirmwareCatalog.tft(for: model.profile),
+            model.profile == .mz3_30 ? FirmwareCatalog.mz3SpeedToggle : nil,
+            model.profile == .mz3_30 ? FirmwareCatalog.mz3TftEgg : nil,
         ].compactMap { $0 }
     }
 
@@ -791,6 +796,34 @@ struct RootView: View {
         .padding(.vertical, 2)
     }
 
+    private var mz3Section: some View {
+        Section("MZ3 速度显示") {
+            Button { model.readMz3Speed() } label: {
+                writeLabel("读取速度显示状态",
+                           model.mz3SpeedDisplay.map { $0 == .actual ? "显示实际速度" : "使用原厂表显" },
+                           symbol: "speedometer")
+            }
+            .disabled(model.busy || model.extraBusy)
+
+            Button { model.toggleMz3Speed() } label: {
+                writeLabel(model.mz3SpeedDisplay == .actual ? "恢复原厂表显" : "显示实际速度",
+                           nil, symbol: "arrow.triangle.2.circlepath")
+            }
+            .disabled(model.busy || model.extraBusy || model.mz3SpeedDisplay == nil)
+
+            Button { model.requestWrite(.mz3SpeedToggleFirmware) } label: {
+                writeLabel("写入可控速度显示 DIS", FirmwareCatalog.mz3SpeedToggle.fileName,
+                           symbol: "arrow.down.doc")
+            }
+            .disabled(!canWrite)
+
+            Button { model.requestWrite(.mz3TftEgg) } label: {
+                writeLabel("写入 TFT 彩蛋版 v607", FirmwareCatalog.mz3TftEgg.fileName, symbol: "sparkles")
+            }
+            .disabled(!canWrite)
+        }
+    }
+
     // MARK: - 进度
 
     private var progressSection: some View {
@@ -844,7 +877,7 @@ struct RootView: View {
 
     private var aboutSection: some View {
         Section {
-            LabeledContent("版本", value: "2.8.0")
+            LabeledContent("版本", value: "2.8.2")
             Picker("外观", selection: Binding(
                 get: { model.appearance },
                 set: { model.appearance = $0; model.persistAppearance() }
@@ -907,7 +940,7 @@ struct RootView: View {
         } header: {
             Text("关于")
         } footer: {
-            Text("基于上游 Android 2.8.0 的 SwiftUI + CoreBluetooth 移植。固件写入有风险，请确认车型与固件包匹配。")
+            Text("基于上游 Android 2.8.2 的 SwiftUI + CoreBluetooth 移植。固件写入有风险，请确认车型与固件包匹配。")
         }
     }
 

@@ -242,6 +242,21 @@ enum FirmwareCatalog {
         size: 4_019_008, label: "MZ3 30 TFT 原厂 v607（v2.5.15）", thirdParty: false
     )
 
+    static let mz3TftEgg = FirmwareAsset(
+        fileName: "MZ3_30_TFT_v607_egg.bin",
+        sha256: "7f2810f16761186f21523a213d3c5a3bdf3430c1408f0dd57ff5a4ada0223d93",
+        plainSha256: "c5ed6304fb5d93226eb434decf846a136ed922092d6d2dd4016157b86945a1b4",
+        size: 3_891_272, label: "MZ3 30 TFT 彩蛋版 v607", thirdParty: false
+    )
+
+    /// 配合 0xFE 开关：刷入后才能在仪表菜单里切换速度显示。
+    static let mz3SpeedToggle = FirmwareAsset(
+        fileName: "MZ3_30_speed_toggle.bin",
+        sha256: "2525ee29e400560ed312f5c793b0e392b3385cfd13959441069f72be44a22919",
+        plainSha256: "1a800ced1f2185e8d5dba4b74e215a5d8bda9aec619fffef0c204d5629008d4a",
+        size: 418_160, label: "MZ3 30 可控速度显示固件", thirdParty: false
+    )
+
     static func stock(for profile: FirmwareProfile) -> FirmwareAsset {
         switch profile {
         case .mzmix2024, .untested: return disStock
