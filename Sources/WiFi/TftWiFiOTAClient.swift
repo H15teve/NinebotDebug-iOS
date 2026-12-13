@@ -2,357 +2,229 @@ import Foundation
 import Network
 
 /// NinebotDebug v2.8.5's TFT Wi-Fi OTA protocol over the instrument hotspot.
+///
+/// 传输的状态机。仪表的行为（按原厂 AP 固件读出）决定了下面三处和安卓版不同的地方：
+/// 窗口按「序号字段 = 序号 % window」划分；乱序的包每个都会换来一条重传请求（要等到安静再重发）；
+/// 校验之前要把迟到的旧确认读掉。都由 Tests/NinebotDebugTests 逐帧比对参考实现。
 struct TftWiFiOTAClient {
-    private static let port: NWEndpoint.Port = 16868
-    private static let packetSize = 128
-    private static let defaultWindow = 128
-    private static let maxRetransmits = 5
+    struct Timing {
+        var beginTimeout: TimeInterval = 8
+        /// 安卓版是 10 秒；仪表写 flash 慢的时候留点余量
+        var writeTimeout: TimeInterval = 20
+        var verifyTimeout: TimeInterval = 20
+        /// 收到「重传」之后，等多久没有新的应答才算安静（车机对乱序的包会每包回一条重传请求）
+        var quietAfterResend: TimeInterval = 0.5
+        var maxResends = 5
+        /// 每 4 包（约 548 字节）交给协议栈一次，对应车机 AP 的 512 字节读取 / 1024 字节 kfifo
+        var packetsPerSend = 4
 
+        static let production = Timing()
+    }
+
+    struct Events {
+        var onStage: (String) -> Void = { _ in }
+        /// (百分比, 已确认的包数, 总包数)
+        var onProgress: (Int, Int, Int) -> Void = { _, _, _ in }
+        /// 每一帧：("c" 手机→车机 / "d" 车机→手机, 十六进制)。默认不记，测试用它逐帧比对
+        var onTrace: (String, String) -> Void = { _, _ in }
+        /// 连上车机之后调用一次（发 IAP BEGIN 之前）
+        var onConnected: () -> Void = {}
+    }
+
+    /// 对外的入口：校验地址，连仪表的 16868 端口，跑 transfer。错误信息直接给用户看。
     func write(
         firmware: Data,
         host: String,
-        onBegin: () -> Void = {},
+        onBegin: @escaping () -> Void = {},
         onStage: @escaping (String) -> Void,
         onProgress: @escaping (Int, Int, Int) -> Void
     ) async throws {
-        guard !firmware.isEmpty, let size = UInt32(exactly: firmware.count) else {
+        guard !firmware.isEmpty, UInt32(exactly: firmware.count) != nil else {
             throw BLEError.message("TFT 固件大小无效")
         }
         guard let address = IPv4Address(host), let firstByte = address.rawValue.first,
               firstByte > 0, firstByte < 224, firstByte != 127 else {
             throw BLEError.message("仪表 Wi-Fi 地址无效")
         }
+        var events = Events(onStage: onStage, onProgress: onProgress)
+        events.onConnected = onBegin
+        // 连接阶段留够时间：第一次连接时 iOS 先弹「本地网络」权限请求，点了允许连接才继续
+        try await Self.transfer(
+            firmware: firmware,
+            connection: NetworkTcpConnection(host: host, connectTimeout: 25),
+            events: events
+        )
+    }
 
-        let checksum = ninebotIapChecksum(firmware)
-        var beginPayload = Data.le32(size)
-        beginPayload.append(md5(firmware))
-        let packetCount = (firmware.count + Self.packetSize - 1) / Self.packetSize
-
-        onStage("正在通过 Wi-Fi 连接仪表")
-        let socket = try await connect(to: address)
-        defer { socket.cancel() }
-        var reader = FrameReader()
-
-        onBegin()
-        onStage("TFT Wi-Fi OTA：发送 IAP BEGIN（size=\(size)）")
-        let begin = try await request(.begin, payload: beginPayload, socket: socket,
-                                      reader: &reader, timeout: .seconds(8))
-        try requireSuccess(begin, stage: Command.begin.name)
-
-        let advertisedWindow = begin.payload.count >= 3 ? begin.payload.u16le(1) : 0
-        let window = (1...255).contains(advertisedWindow) ? advertisedWindow : Self.defaultWindow
-        let resumeIndex = begin.payload.count >= 7
-            ? Int(Int32(bitPattern: begin.payload.u32le(3)))
-            : -1
-        var packetIndex = max(0, resumeIndex + 1)
-        guard packetIndex <= packetCount else {
-            throw BLEError.message("TFT Wi-Fi 断点索引非法：\(resumeIndex)/\(packetCount)")
+    static func transfer(firmware: Data, connection: TftTcpConnection,
+                         timing: Timing = .production, events: Events = Events()) async throws {
+        guard !firmware.isEmpty else { throw BLEError.message("TFT 固件为空") }
+        guard firmware.count <= TftWiFiOta.maxFirmwareSize else {
+            throw BLEError.message("固件太大：\(firmware.count) 字节，车机最多接受 7 MiB")
         }
-        onStage("TFT Wi-Fi IAP BEGIN 成功，窗口 \(window)，从第 \(packetIndex) 包继续，共 \(packetCount) 包")
+        let packetCount = (firmware.count + TftWiFiOta.packetSize - 1) / TftWiFiOta.packetSize
+        var stream = TftResponseStream()
 
-        var retries = 0
-        var lastPercent = -1
-        var lastProgressAt: UInt64 = 0
+        try await connection.open()
+        defer { connection.close() }
+        events.onConnected()
+        events.onStage("已连上车机，发送 IAP BEGIN（\(firmware.count) 字节，共 \(packetCount) 包）")
+
+        // 1. IAP BEGIN：payload = u32(大小) + 整个固件的 MD5
+        var beginPayload = Data.le32(UInt32(firmware.count))
+        beginPayload.append(md5(firmware))
+        let begin = try await exchange(TftWiFiOta.request(command: TftWiFiOta.cmdIapBegin, index: 0, payload: beginPayload),
+                                       timeout: timing.beginTimeout, stage: "TFT Wi-Fi IAP BEGIN",
+                                       connection: connection, stream: &stream, events: events)
+        guard begin.status == 0 else {
+            throw BLEError.message("TFT Wi-Fi IAP BEGIN 被车机拒绝：\(TftWiFiOta.statusText(begin.status))")
+        }
+        let ack = TftBeginAck(payload: begin.payload)
+        var packetIndex = ack.resumeIndex >= 0 ? ack.resumeIndex + 1 : 0
+        guard packetIndex >= 0, packetIndex <= packetCount else {
+            throw BLEError.message("车机给出的断点位置非法：\(ack.resumeIndex)/\(packetCount)")
+        }
+        events.onStage("IAP BEGIN 成功；window=\(ack.window)，resume=\(ack.resumeIndex)，共 \(packetCount) 包"
+                       + (ack.resumeIndex >= 0 ? "（车机保留了上次同一固件的断点，从第 \(packetIndex + 1) 包继续）" : ""))
+
+        // 2. IAP WRITE：一个窗口一个确认。序号字段 = 序号 % window；窗口最后一包或最后一包才应答
+        var resends = 0
         while packetIndex < packetCount {
-            let windowEnd = min(packetCount - 1, (packetIndex / window + 1) * window - 1)
-            let deadline = DispatchTime.now() + .seconds(10)
-            try await writeWindow(firmware, window: window, packets: packetIndex...windowEnd,
-                                  socket: socket, deadline: deadline)
-            let ack = try await readAck(socket, reader: &reader, deadline: deadline, stage: Command.write.name)
-            if ack.status == 5 && retries < Self.maxRetransmits {
-                retries += 1
-                let lastAccepted = ack.payload.count >= 4
-                    ? Int(Int32(bitPattern: ack.payload.u32le(0)))
-                    : windowEnd
-                if lastAccepted >= -1 && lastAccepted <= windowEnd {
-                    packetIndex = lastAccepted + 1
+            let window = ack.window
+            // 窗口按「序号字段 = 序号 % window」划分（车机在序号字段 == window-1 或最后一包时才应答）。
+            // 断点续传的起点不在窗口边界上：从 101 续传时车机会在 127 处先应答一次，
+            // 所以这里也先发 101…127 等这一次确认，再发下一窗。
+            let windowEnd = min(packetCount - 1, packetIndex + (window - 1 - packetIndex % window))
+            var batch = Data()
+            for index in packetIndex...windowEnd {
+                let offset = index * TftWiFiOta.packetSize
+                let end = min(firmware.count, offset + TftWiFiOta.packetSize)
+                let frame = TftWiFiOta.request(command: TftWiFiOta.cmdIapWrite, index: index % window,
+                                               payload: firmware.slice(offset, end))
+                events.onTrace("c", Hex.string(frame))
+                batch.append(frame)
+                if (index - packetIndex + 1) % timing.packetsPerSend == 0 || index == windowEnd {
+                    try await connection.send(batch)
+                    batch.removeAll(keepingCapacity: true)
                 }
-                onStage("TFT Wi-Fi 请求重传（\(retries)/\(Self.maxRetransmits)），从第 \(packetIndex) 包继续")
+            }
+
+            // 等这个窗口的确认。车机对乱序的包会连着回好几条「重传」，收到之后要等到安静再重发，
+            // 否则下一次读到的还是旧的重传请求（把它当成又一次失败，重传次数很快用完）。
+            var resendFrom: Int?
+            var confirmed = false
+            while !confirmed {
+                let limit = resendFrom == nil ? timing.writeTimeout : timing.quietAfterResend
+                guard let response = try await nextResponse(connection, stream: &stream, timeout: limit,
+                                                            events: events) else {
+                    if resendFrom != nil { break }
+                    throw BLEError.message(
+                        "等待车机确认第 \(windowEnd + 1)/\(packetCount) 包超时（车机没有应答，连接可能已被它断开）")
+                }
+                switch response.status {
+                case 0:
+                    confirmed = true
+                    resendFrom = nil
+                case 5:
+                    let acked = response.payload.count >= 4
+                        ? Int(Int32(bitPattern: response.payload.u32le(0)))
+                        : packetIndex - 1
+                    resendFrom = (acked >= -1 && acked < packetCount) ? acked + 1 : packetIndex
+                default:
+                    throw BLEError.message("TFT Wi-Fi IAP WRITE 失败：\(TftWiFiOta.statusText(response.status))，"
+                        + "packet=\(windowEnd)")
+                }
+            }
+            if let from = resendFrom {
+                guard resends < timing.maxResends else {
+                    throw BLEError.message("车机连续 \(timing.maxResends) 次要求重传，放弃（最后要从第 \(from + 1) 包重发）")
+                }
+                resends += 1
+                events.onStage("车机要求重传（\(resends)/\(timing.maxResends)），从第 \(from + 1) 包继续")
+                packetIndex = from
                 continue
             }
-            try requireSuccess(ack, stage: Command.write.name)
-            retries = 0
+            resends = 0
             packetIndex = windowEnd + 1
-
-            let percent = min(99, packetIndex * 100 / packetCount)
-            let now = DispatchTime.now().uptimeNanoseconds
-            if percent != lastPercent || packetIndex == packetCount || now - lastProgressAt >= 80_000_000 {
-                lastPercent = percent
-                lastProgressAt = now
-                onProgress(percent, packetIndex, packetCount)
-            }
+            events.onProgress(min(99, packetIndex * 100 / packetCount), packetIndex, packetCount)
         }
 
-        onStage("TFT Wi-Fi 传输完成，正在校验固件")
-        let verify = try await request(.verify, payload: .le32(checksum), socket: socket,
-                                       reader: &reader, timeout: .seconds(20))
-        try requireSuccess(verify, stage: Command.verify.name)
+        // 窗口的确认都读干净再校验：不让一条迟到的旧确认冒充校验结果
+        try await drain(connection, stream: &stream, events: events)
 
-        onStage("TFT Wi-Fi 校验通过，正在请求仪表重启")
-        try await socket.send(frame(.reset), deadline: DispatchTime.now() + .seconds(8),
-                              stage: Command.reset.name)
-        try await Task.sleep(nanoseconds: 600_000_000)
-        onProgress(100, packetCount, packetCount)
-        onStage("TFT Wi-Fi 传输已完成，等待仪表自动重启刷写")
-    }
-
-    private func connect(to address: IPv4Address) async throws -> Socket {
-        var lastError: Error = BLEError.message("无法连接仪表 Wi-Fi")
-        for attempt in 0..<3 {
-            let socket = Socket(host: address, port: Self.port)
-            do {
-                try await socket.waitUntilReady()
-                return socket
-            } catch {
-                socket.cancel()
-                try Task.checkCancellation()
-                lastError = error
-                if attempt < 2 {
-                    try await Task.sleep(nanoseconds: 400_000_000)
-                }
-            }
+        // 3. IAP VERIFY（固件里的命令名叫 CRC）：车机对收到的全部内容算 MD5，与 BEGIN 里的一致才通过
+        events.onStage(String(format: "传输完成，车机校验固件（IAP CRC 0x%08X）…", ninebotIapChecksum(firmware)))
+        let verify = try await exchange(TftWiFiOta.request(command: TftWiFiOta.cmdIapCrc, index: 0,
+                                                            payload: Data.le32(ninebotIapChecksum(firmware))),
+                                        timeout: timing.verifyTimeout, stage: "TFT Wi-Fi 校验",
+                                        connection: connection, stream: &stream, events: events)
+        guard verify.status == 0 else {
+            throw BLEError.message("TFT Wi-Fi 校验失败：\(TftWiFiOta.statusText(verify.status))")
         }
-        throw lastError
+
+        // 4. IAP RESET：车机收到就关闭连接并重启安装（校验通过后它 8 秒内也会自己重启），
+        //    所以这一帧发不出去也不算失败。
+        events.onStage("校验通过，通知车机重启并安装…")
+        let reset = TftWiFiOta.request(command: TftWiFiOta.cmdIapReset, index: 0, payload: Data())
+        events.onTrace("c", Hex.string(reset))
+        try? await connection.send(reset)
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        events.onProgress(100, packetCount, packetCount)
+        events.onStage("TFT Wi-Fi 写入完成；车机会自动重启并安装，期间不要断电")
     }
 
-    private func writeWindow(
-        _ firmware: Data,
-        window: Int,
-        packets: ClosedRange<Int>,
-        socket: Socket,
-        deadline: DispatchTime
-    ) async throws {
-        var batch = Data()
-        for packet in packets {
-            let offset = packet * Self.packetSize
-            let end = min(offset + Self.packetSize, firmware.count)
-            let payload = firmware.slice(offset, end)
-            batch.append(frame(.write, index: UInt8(packet % window), payload: payload))
-
-            // The instrument's receive buffer is small. Match upstream's four-frame flushes.
-            if (packet - packets.lowerBound + 1).isMultiple(of: 4) || packet == packets.upperBound {
-                try await socket.send(batch, deadline: deadline, stage: Command.write.name)
-                batch.removeAll(keepingCapacity: true)
-            }
+    /// 发一帧、等一个应答（BEGIN / VERIFY 用）。
+    private static func exchange(_ frame: Data, timeout: TimeInterval, stage: String,
+                                 connection: TftTcpConnection, stream: inout TftResponseStream,
+                                 events: Events) async throws -> TftWireFrame {
+        events.onTrace("c", Hex.string(frame))
+        try await connection.send(frame)
+        guard let response = try await nextResponse(connection, stream: &stream, timeout: timeout, events: events) else {
+            throw BLEError.message("\(stage)：车机没有应答（连接可能已被它断开）")
         }
+        return response
     }
 
-    private func request(
-        _ command: Command,
-        payload: Data,
-        socket: Socket,
-        reader: inout FrameReader,
-        timeout: DispatchTimeInterval
-    ) async throws -> Ack {
-        let deadline = DispatchTime.now() + timeout
-        try await socket.send(frame(command, payload: payload), deadline: deadline, stage: command.name)
-        return try await readAck(socket, reader: &reader, deadline: deadline, stage: command.name)
-    }
-
-    private func readAck(
-        _ socket: Socket,
-        reader: inout FrameReader,
-        deadline: DispatchTime,
-        stage: String
-    ) async throws -> Ack {
+    /// 把已经到了、但还没读的应答读掉（每一条照常记进 trace），之后 50 毫秒内没有新的就算读干净。
+    /// 连接已经被车机关掉时直接返回：下一条请求发出去会报出来。
+    private static func drain(_ connection: TftTcpConnection, stream: inout TftResponseStream,
+                              events: Events) async throws {
         while true {
-            if let ack = try reader.nextAck() { return ack }
-            let data = try await socket.receive(deadline: deadline, stage: stage)
-            reader.append(data)
-        }
-    }
-
-    private func requireSuccess(_ ack: Ack, stage: String) throws {
-        guard ack.status == 0 else {
-            throw BLEError.message("\(stage) 被仪表拒绝（状态 \(ack.status)）")
-        }
-    }
-
-    private enum Command: UInt8 {
-        case begin = 0x07
-        case write = 0x08
-        case verify = 0x09
-        case reset = 0x0A
-
-        var name: String {
-            switch self {
-            case .begin: return "TFT Wi-Fi IAP BEGIN"
-            case .write: return "TFT Wi-Fi IAP WRITE"
-            case .verify: return "TFT Wi-Fi 固件校验"
-            case .reset: return "TFT Wi-Fi 仪表重启"
-            }
-        }
-    }
-
-    private func frame(_ command: Command, index: UInt8 = 0, payload: Data = Data()) -> Data {
-        var frame = Data([0x5A, 0xA5, UInt8(payload.count), 0x3E, 0x23, command.rawValue, index])
-        frame.append(payload)
-        let checksum = Self.frameChecksum(frame.dropFirst(2))
-        frame.append(UInt8(truncatingIfNeeded: checksum))
-        frame.append(UInt8(checksum >> 8))
-        return frame
-    }
-
-    private static func frameChecksum(_ bytes: Data) -> UInt16 {
-        ~bytes.reduce(UInt16(0)) { $0 &+ UInt16($1) }
-    }
-
-    private struct Ack {
-        let status: Int
-        let payload: Data
-    }
-
-    private struct FrameReader {
-        private static let sync = Data([0x5A, 0xA5])
-        private var buffer = Data()
-
-        mutating func append(_ data: Data) {
-            buffer.append(data)
-        }
-
-        mutating func nextAck() throws -> Ack? {
-            while !buffer.isEmpty {
-                guard let sync = buffer.range(of: Self.sync) else {
-                    buffer = buffer.last == 0x5A ? Data([0x5A]) : Data()
-                    return nil
-                }
-                buffer.removeFirst(buffer.distance(from: buffer.startIndex, to: sync.lowerBound))
-                guard buffer.count >= 3 else { return nil }
-
-                let payloadSize = buffer.u8(2)
-                let frameSize = 9 + payloadSize
-                guard buffer.count >= frameSize else { return nil }
-                let frame = buffer.prefix(frameSize)
-                buffer.removeFirst(frameSize)
-                let checksum = TftWiFiOTAClient.frameChecksum(frame.dropFirst(2).dropLast(2))
-                guard frame.u16le(frameSize - 2) == Int(checksum) else {
-                    throw BLEError.message("TFT Wi-Fi 应答校验失败")
-                }
-                if frame.u8(3) == 0x23 && frame.u8(5) == 0x0B {
-                    return Ack(status: frame.u8(6), payload: frame.slice(7, 7 + payloadSize))
-                }
-            }
-            return nil
-        }
-    }
-
-    /// All lifecycle callbacks and the one pending operation are serialized on queue.
-    private final class Socket: @unchecked Sendable {
-        private let queue = DispatchQueue(label: "com.reawork.tftpatcher.wifi-ota")
-        private let connection: NWConnection
-        private var cancelPending: (() -> Void)?
-        private var cancelled = false
-
-        init(host: IPv4Address, port: NWEndpoint.Port) {
-            let tcp = NWProtocolTCP.Options()
-            tcp.noDelay = true
-            let parameters = NWParameters(tls: nil, tcp: tcp)
-            parameters.requiredInterfaceType = .wifi
-            connection = NWConnection(host: .ipv4(host), port: port, using: parameters)
-        }
-
-        func waitUntilReady() async throws {
-            do {
-                try await perform(deadline: DispatchTime.now() + .seconds(8), stage: "连接仪表 Wi-Fi TCP") {
-                    (finish: @escaping (Result<Void, Error>) -> Void) in
-                    self.connection.stateUpdateHandler = { state in
-                        switch state {
-                        case .ready:
-                            self.connection.stateUpdateHandler = nil
-                            finish(.success(()))
-                        case .failed(let error):
-                            finish(.failure(BLEError.message("连接仪表 Wi-Fi 失败：\(error.localizedDescription)")))
-                        case .cancelled:
-                            finish(.failure(CancellationError()))
-                        default:
-                            break
-                        }
-                    }
-                    self.connection.start(queue: self.queue)
-                }
-            } catch {
-                try Task.checkCancellation()
-                if connection.currentPath?.unsatisfiedReason == .localNetworkDenied {
-                    throw BLEError.message("iOS 未允许访问本地网络，请在设置中为 No.9调试开启本地网络权限")
-                }
-                throw error
-            }
-        }
-
-        func send(_ data: Data, deadline: DispatchTime, stage: String) async throws {
-            try await perform(deadline: deadline, stage: stage) {
-                (finish: @escaping (Result<Void, Error>) -> Void) in
-                self.connection.send(content: data, completion: .contentProcessed { error in
-                    if let error {
-                        finish(.failure(BLEError.message("\(stage) 发送失败：\(error.localizedDescription)")))
-                    } else {
-                        finish(.success(()))
-                    }
-                })
-            }
-        }
-
-        func receive(deadline: DispatchTime, stage: String) async throws -> Data {
-            try await perform(deadline: deadline, stage: stage) { finish in
-                self.connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, error in
-                    if let data, !data.isEmpty {
-                        finish(.success(data))
-                    } else if let error {
-                        finish(.failure(BLEError.message("\(stage) 读取失败：\(error.localizedDescription)")))
-                    } else {
-                        finish(.failure(BLEError.message("\(stage)：仪表 Wi-Fi TCP 已断开")))
-                    }
+            guard case .data(let chunk) = await connection.receive(timeout: 0.05) else { return }
+            stream.append(chunk)
+            read: while true {
+                switch stream.next() {
+                case .response(let frame):
+                    events.onTrace("d", Hex.string(frame.raw))
+                case .invalid:
+                    throw BLEError.message("车机应答的校验和不符，已停止（传输中止，不会安装）")
+                case nil:
+                    break read
                 }
             }
         }
+    }
 
-        func cancel() {
-            queue.async {
-                guard !self.cancelled else { return }
-                self.cancelled = true
-                self.cancelPending?()
-                self.connection.stateUpdateHandler = nil
-                self.connection.cancel()
+    private static func nextResponse(_ connection: TftTcpConnection, stream: inout TftResponseStream,
+                                     timeout: TimeInterval?, events: Events) async throws -> TftWireFrame? {
+        while true {
+            switch stream.next() {
+            case .response(let frame):
+                events.onTrace("d", Hex.string(frame.raw))
+                return frame
+            case .invalid:
+                throw BLEError.message("车机应答的校验和不符，已停止（传输中止，不会安装）")
+            case nil:
+                break
             }
-        }
-
-        private func perform<Value>(
-            deadline: DispatchTime,
-            stage: String,
-            start: @escaping (@escaping (Result<Value, Error>) -> Void) -> Void
-        ) async throws -> Value {
-            try Task.checkCancellation()
-            return try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    queue.async {
-                        guard !self.cancelled else {
-                            continuation.resume(throwing: CancellationError())
-                            return
-                        }
-                        guard DispatchTime.now() < deadline else {
-                            continuation.resume(throwing: BLEError.message("\(stage) 超时"))
-                            return
-                        }
-
-                        let timer = DispatchSource.makeTimerSource(queue: self.queue)
-                        var pending = true
-                        let finish: (Result<Value, Error>) -> Void = { result in
-                            guard pending else { return }
-                            pending = false
-                            self.cancelPending = nil
-                            timer.setEventHandler(handler: nil)
-                            timer.cancel()
-                            continuation.resume(with: result)
-                        }
-                        self.cancelPending = { finish(.failure(CancellationError())) }
-                        timer.schedule(deadline: deadline)
-                        timer.setEventHandler { finish(.failure(BLEError.message("\(stage) 超时"))) }
-                        timer.resume()
-                        start(finish)
-                    }
-                }
-            } onCancel: {
-                self.cancel()
+            switch await connection.receive(timeout: timeout) {
+            case .data(let chunk):
+                stream.append(chunk)
+            case .closed(let reason):
+                throw BLEError.message("车机断开了连接" + (reason.map { "（\($0)）" } ?? "")
+                    + "。如果它正在重启，说明本次传输没有完成，不会安装。")
+            case .timeout:
+                return nil
             }
         }
     }

@@ -10,3 +10,7 @@ Payload/
 keystore.properties
 *.jks
 *.keystore
+
+# unit-test outputs (scripts/ci-unit-test.sh)
+UnitTestResults*.xcresult/
+unit-test.log

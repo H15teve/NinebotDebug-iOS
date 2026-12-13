@@ -6,7 +6,46 @@ on:
   workflow_dispatch:
 
 jobs:
+  # 测试不产出 IPA，用较快的 arm64 runner：macos-15-intel 上光 brew install 就要十几分钟，
+  # 加上模拟器编译和测试会超过时限。
+  unit-test:
+    name: Unit tests (iOS Simulator)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # 参考帧序列必须能由 scripts/wifi_ota_reference.py 逐字节重新生成
+      - name: Check the golden frames against the reference implementation
+        run: python3 scripts/wifi_ota_reference.py --check
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Unit tests
+        run: bash scripts/ci-unit-test.sh
+
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p unit-test-out
+          [ -f unit-test.log ] && cp unit-test.log unit-test-out/ || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-test-log
+          path: unit-test-out
+          if-no-files-found: ignore
+
   build:
+    needs: unit-test
     runs-on: macos-15-intel
     timeout-minutes: 25
     steps:

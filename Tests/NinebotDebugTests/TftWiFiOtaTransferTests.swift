@@ -1,0 +1,379 @@
+import XCTest
+@testable import NinebotDebug
+
+/// 传输状态机：对着一台「模拟仪表」（TftMockDash，按原厂 AP 的代码写的模型）跑完整流程。
+/// 没有故障的场景必须逐帧复现 scripts/wifi_ota_reference.py 的输出——那是对安卓版
+/// TftWifiOtaClient.java 的逐行移植。有故障的场景只断言结果。
+final class TftWiFiOtaTransferTests: XCTestCase {
+    private func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
+
+    @discardableResult
+    private func transfer(_ firmware: Data, dash: TftMockDash, run: TransferRun = TransferRun(),
+                          pipe: PipeConnection? = nil) async throws -> PipeConnection {
+        let connection = pipe ?? PipeConnection(dash: dash)
+        try await TftWiFiOTAClient.transfer(firmware: firmware, connection: connection,
+                                            timing: run.timing, events: run.clientEvents)
+        return connection
+    }
+
+    private func assertDelivered(_ firmware: Data, to dash: TftMockDash, _ what: String,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(dash.verified, what, file: file, line: line)
+        XCTAssertTrue(dash.installed, what, file: file, line: line)
+        XCTAssertEqual(dash.stream, firmware, "\(what): what the dash received", file: file, line: line)
+        XCTAssertEqual(dash.file, firmware.dropFirst(TftWiFiOta.packetSize),
+                       "\(what): ota.zip = the stream without the header packet", file: file, line: line)
+    }
+
+    // MARK: - 逐帧比对
+
+    func testGoldenScenariosMatchTheAndroidClientFrameByFrame() async throws {
+        for scenario in Reference.fixture.scenarios {
+            let what = scenario.name
+            let dash = TftMockDash(window: scenario.window)
+            let firmware = Reference.firmware(count: scenario.size, seed: UInt32(scenario.seed ?? 1))
+            XCTAssertEqual(hex(md5(firmware)), scenario.md5, what)
+            XCTAssertEqual(String(format: "%08x", ninebotIapChecksum(firmware)), scenario.crc, what)
+
+            if let cut = scenario.cutAfter {
+                // 第一遍：传到一半车机断线，客户端应当报错而不是假装成功
+                dash.closeAfter = cut
+                let first = TransferRun()
+                do {
+                    try await transfer(firmware, dash: dash, run: first)
+                    XCTFail("\(what): the first attempt should have failed")
+                } catch {
+                    XCTAssertTrue(error.localizedDescription.contains("断开了连接"),
+                                  "\(what): \(error.localizedDescription)")
+                }
+                XCTAssertTrue(dash.closed, what)
+                XCTAssertFalse(dash.verified, what)
+                dash.reconnect()
+            }
+
+            let run = TransferRun()
+            let connection = try await transfer(firmware, dash: dash, run: run)
+            assertDelivered(firmware, to: dash, what)
+            XCTAssertEqual(run.digest, scenario.digest, what)
+            XCTAssertEqual(run.events.count, scenario.eventCount, what)
+            if let events = scenario.events { XCTAssertEqual(run.events, events, what) }
+            XCTAssertEqual(connection.receivedFrames, run.sentFrames,
+                           "\(what): the dash saw exactly the frames the client traced")
+            XCTAssertEqual(run.progress.last?.0, 100, what)
+            let packets = (scenario.size + 127) / 128
+            XCTAssertEqual(run.progress.last?.2, packets, what)
+            // 有断点的场景第二遍只发断点之后的包；其余从头到尾，再加 BEGIN / CRC / RESET
+            let resumedFrom = scenario.cutAfter.map { $0 + 1 } ?? 0
+            XCTAssertEqual(run.sentFrames.count, packets - resumedFrom + 3, what)
+        }
+    }
+
+    /// 一个真实 TFT 固件包的大小：4,116,336 字节 = 32,159 包 = 252 个窗口。
+    func testFullSizeFirmwareMatchesTheReferenceDigest() async throws {
+        let full = Reference.fixture.fullSize
+        let firmware = Reference.firmware(count: full.size, seed: UInt32(full.seed))
+        XCTAssertEqual(firmware.count, 4_116_336)
+        let dash = TftMockDash()
+        let run = TransferRun()
+        let started = Date()
+        try await transfer(firmware, dash: dash, run: run)
+        print("WIFIOTA full-size transfer took \(String(format: "%.2f", Date().timeIntervalSince(started))) s")
+        assertDelivered(firmware, to: dash, "full size")
+        XCTAssertEqual(run.events.count, full.eventCount)
+        XCTAssertEqual(run.digest, full.digest)
+        XCTAssertEqual(run.sentFrames.count, full.packets + 3, "writes + BEGIN + CRC + RESET")
+        XCTAssertEqual(run.resendRounds, 0)
+    }
+
+    func testResponsesMayArriveFragmentedAndBuriedInGarbage() async throws {
+        let reference = Reference.fixture.scenarios.first { $0.name == "a_157_packets" }!
+        let firmware = Reference.firmware(count: reference.size)
+        let dash = TftMockDash()
+        let run = TransferRun()
+        let pipe = PipeConnection(dash: dash)
+        pipe.fragmentSize = 3
+        pipe.garbageBefore = [0x00, 0x5A, 0x77, 0xA5]
+        try await transfer(firmware, dash: dash, run: run, pipe: pipe)
+        assertDelivered(firmware, to: dash, "fragmented")
+        XCTAssertEqual(run.digest, reference.digest, "the frames on the wire are the same")
+    }
+
+    // MARK: - 故障
+
+    func testOneLostPacketIsResentOnce() async throws {
+        let firmware = Reference.firmware(count: 20000)
+        let dash = TftMockDash()
+        dash.dropOnce = [5]
+        let run = TransferRun()
+        try await transfer(firmware, dash: dash, run: run)
+        assertDelivered(firmware, to: dash, "one drop")
+        XCTAssertEqual(run.resendRounds, 1)
+        XCTAssertTrue(run.stages.contains { $0.contains("从第 6 包继续") }, "\(run.stages)")
+        // 0…127 一遍，5…127 重发一遍，128…156，再加 BEGIN / CRC / RESET
+        XCTAssertEqual(run.sentFrames.count, 128 + 123 + 29 + 3)
+    }
+
+    func testTwoLostPacketsInOneWindowTakeTwoRounds() async throws {
+        let firmware = Reference.firmware(count: 20000)
+        let dash = TftMockDash()
+        dash.dropOnce = [5, 60]
+        let run = TransferRun()
+        try await transfer(firmware, dash: dash, run: run)
+        assertDelivered(firmware, to: dash, "two drops")
+        XCTAssertEqual(run.resendRounds, 2)
+    }
+
+    func testAPacketLostInALaterWindow() async throws {
+        let firmware = Reference.firmware(count: 40000)
+        let dash = TftMockDash()
+        dash.dropOnce = [200]
+        let run = TransferRun()
+        try await transfer(firmware, dash: dash, run: run)
+        assertDelivered(firmware, to: dash, "later window")
+        XCTAssertEqual(run.resendRounds, 1)
+        XCTAssertTrue(run.stages.contains { $0.contains("从第 201 包继续") }, "\(run.stages)")
+    }
+
+    /// 丢掉的那个包每次重发都还丢：车机会一遍遍要求重传，重发 5 轮之后放弃。
+    func testGivesUpAfterFiveResendRounds() async throws {
+        let firmware = Reference.firmware(count: 20000)
+        let dash = TftMockDash()
+        dash.dropAlways = [5]
+        let run = TransferRun()
+        do {
+            try await transfer(firmware, dash: dash, run: run)
+            XCTFail("should give up")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("连续 5 次要求重传"), error.localizedDescription)
+        }
+        XCTAssertEqual(run.resendRounds, 5)
+        XCTAssertFalse(dash.verified)
+        XCTAssertFalse(dash.installed)
+    }
+
+    func testNoAnswerAtAllTimesOut() async throws {
+        let dash = TftMockDash()
+        dash.mute = true
+        let run = TransferRun()
+        do {
+            try await transfer(Reference.firmware(count: 20000), dash: dash, run: run)
+            XCTFail("should time out")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("IAP BEGIN"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("没有应答"), error.localizedDescription)
+        }
+        XCTAssertEqual(run.sentFrames.count, 1, "nothing is sent after an unanswered BEGIN")
+    }
+
+    func testTheDashGoingSilentAfterBeginTimesOut() async throws {
+        let firmware = Reference.firmware(count: 20000)
+        let dash = TftMockDash()
+        let run = TransferRun()
+        let pipe = PipeConnection(dash: dash)
+        pipe.muteAfterResponses = 1
+        do {
+            try await transfer(firmware, dash: dash, run: run, pipe: pipe)
+            XCTFail("should time out")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("确认第 128/157 包超时"), error.localizedDescription)
+        }
+        XCTAssertFalse(dash.installed)
+    }
+
+    func testRefusedWhileTheVehicleIsMoving() async throws {
+        let dash = TftMockDash()
+        dash.stationary = false
+        let run = TransferRun()
+        do {
+            try await transfer(Reference.firmware(count: 20000), dash: dash, run: run)
+            XCTFail("BEGIN must be refused")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("BEGIN 被车机拒绝"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("静止"), error.localizedDescription)
+        }
+        XCTAssertEqual(run.sentFrames.count, 1)
+        XCTAssertEqual(dash.beginCount, 1)
+    }
+
+    func testVehicleStartsMovingMidTransfer() async throws {
+        let dash = TftMockDash()
+        dash.moveAt = 100
+        let run = TransferRun()
+        do {
+            try await transfer(Reference.firmware(count: 20000), dash: dash, run: run)
+            XCTFail("the dash must abort")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("WRITE 失败"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("中止"), error.localizedDescription)
+        }
+        XCTAssertTrue(dash.closed)
+        XCTAssertFalse(dash.verified)
+        XCTAssertFalse(dash.installed)
+    }
+
+    func testUnknownFirmwareHeaderIsRefused() async throws {
+        let run = TransferRun()
+        let dash = TftMockDash()
+        let pipe = PipeConnection(dash: dash)
+        do {
+            try await transfer(Reference.firmware(count: 20000, header: false), dash: dash, run: run, pipe: pipe)
+            XCTFail("the dash must refuse")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("包头"), error.localizedDescription)
+        }
+        XCTAssertTrue(dash.closed)
+        XCTAssertFalse(dash.installed)
+        // 车机处理了 BEGIN 和第 0 包（包头不对）之后断开，同一批里后面的包没有人读
+        XCTAssertEqual(pipe.receivedFrames.count, 2)
+    }
+
+    func testVerifyFailureInstallsNothing() async throws {
+        let run = TransferRun()
+        let dash = TftMockDash()
+        dash.corruptForVerify = true
+        do {
+            try await transfer(Reference.firmware(count: 20000), dash: dash, run: run)
+            XCTFail("verification must fail")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("校验失败"), error.localizedDescription)
+        }
+        XCTAssertTrue(dash.closed)
+        XCTAssertFalse(dash.verified)
+        XCTAssertFalse(dash.installed)
+        // 校验没过就不该发 RESET
+        XCTAssertFalse(run.sentFrames.contains { Hex.data($0).u8(5) == TftWiFiOta.cmdIapReset })
+    }
+
+    func testACorruptedResponseStopsTheTransfer() async throws {
+        let run = TransferRun()
+        let dash = TftMockDash()
+        let pipe = PipeConnection(dash: dash)
+        pipe.corruptFirstResponse = true
+        do {
+            try await transfer(Reference.firmware(count: 20000), dash: dash, run: run, pipe: pipe)
+            XCTFail("must stop")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("校验和"), error.localizedDescription)
+        }
+        XCTAssertTrue(pipe.closedByClient)
+        XCTAssertEqual(run.sentFrames.count, 1)
+    }
+
+    /// 最后一个窗口的确认重复到达：这条旧确认不能被当成校验结果。校验其实没过 → 必须报失败。
+    func testADuplicatedWindowAckIsNotMistakenForTheVerifyResult() async throws {
+        let dash = TftMockDash()
+        dash.duplicateFinalAck = true
+        dash.corruptForVerify = true
+        let run = TransferRun()
+        do {
+            try await transfer(Reference.firmware(count: 20000), dash: dash, run: run)
+            XCTFail("the stale ack must not pass as the verify result")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("校验失败"), error.localizedDescription)
+        }
+        XCTAssertFalse(dash.installed)
+        // 校验没过就不该发 RESET
+        XCTAssertFalse(run.sentFrames.contains { Hex.data($0).u8(5) == TftWiFiOta.cmdIapReset })
+    }
+
+    func testADuplicatedWindowAckDoesNotDisturbAGoodVerify() async throws {
+        let firmware = Reference.firmware(count: 20000)
+        let dash = TftMockDash()
+        dash.duplicateFinalAck = true
+        let run = TransferRun()
+        try await transfer(firmware, dash: dash, run: run)
+        assertDelivered(firmware, to: dash, "duplicated ack")
+        // BEGIN 应答 + 两个窗口的确认 + 重复的那条 + 校验应答
+        XCTAssertEqual(run.receivedFrames.count, 1 + 2 + 1 + 1)
+    }
+
+    // MARK: - 断点续传
+
+    func testConnectionDroppedThenResumedFromTheBreakpoint() async throws {
+        let firmware = Reference.firmware(count: 20000)
+        let dash = TftMockDash()
+        dash.closeAfter = 130
+        let first = TransferRun()
+        do {
+            try await transfer(firmware, dash: dash, run: first)
+            XCTFail("first attempt must fail")
+        } catch {}
+        XCTAssertTrue(dash.closed)
+        XCTAssertFalse(dash.installed)
+        XCTAssertEqual(dash.saved[md5(firmware)]?.expected, 130)
+
+        dash.reconnect()
+        let second = TransferRun()
+        try await transfer(firmware, dash: dash, run: second)
+        assertDelivered(firmware, to: dash, "resumed")
+        XCTAssertEqual(second.sentFrames.count, 157 - 131 + 3, "packets 131…156 + BEGIN / CRC / RESET")
+        XCTAssertTrue(second.stages.contains { $0.contains("断点") && $0.contains("从第 132 包继续") }, "\(second.stages)")
+        XCTAssertEqual(dash.beginCount, 2)
+    }
+
+    func testResumeIsNotOfferedForADifferentFirmware() async throws {
+        let first = Reference.firmware(count: 20000, seed: 1)
+        let dash = TftMockDash()
+        dash.closeAfter = 100
+        do { try await transfer(first, dash: dash) } catch {}
+        XCTAssertTrue(dash.closed)
+        dash.reconnect()
+
+        let other = Reference.firmware(count: 20000, seed: 2)
+        let run = TransferRun()
+        try await transfer(other, dash: dash, run: run)
+        assertDelivered(other, to: dash, "other firmware")
+        XCTAssertFalse(run.stages.contains { $0.contains("断点") }, "a different MD5 must start from scratch")
+        XCTAssertEqual(run.sentFrames.count, 157 + 3)
+    }
+
+    // MARK: - 根本不该发
+
+    func testEmptyFirmwareIsRejectedBeforeConnecting() async throws {
+        let dash = TftMockDash()
+        let run = TransferRun()
+        let pipe = PipeConnection(dash: dash)
+        do {
+            try await transfer(Data(), dash: dash, run: run, pipe: pipe)
+            XCTFail("must refuse")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("固件为空"), error.localizedDescription)
+        }
+        XCTAssertEqual(pipe.openedCount, 0)
+    }
+
+    func testOversizedFirmwareIsRejectedBeforeConnecting() async throws {
+        let dash = TftMockDash()
+        let run = TransferRun()
+        let pipe = PipeConnection(dash: dash)
+        do {
+            try await transfer(Data(count: TftWiFiOta.maxFirmwareSize + 8), dash: dash, run: run, pipe: pipe)
+            XCTFail("must refuse")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("太大"), error.localizedDescription)
+        }
+        XCTAssertEqual(pipe.openedCount, 0)
+    }
+
+    func testAFailedConnectionIsReported() async throws {
+        let dash = TftMockDash()
+        dash.powerOff()
+        let run = TransferRun()
+        let pipe = PipeConnection(dash: dash)
+        do {
+            try await transfer(Reference.firmware(count: 20000), dash: dash, run: run, pipe: pipe)
+            XCTFail("must fail")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("连不上车机"), error.localizedDescription)
+        }
+        XCTAssertEqual(pipe.openedCount, 1)
+        XCTAssertTrue(run.sentFrames.isEmpty, "nothing is sent on a connection that never opened")
+    }
+
+    func testEverySendIsAtMostFourPackets() async throws {
+        // 车机 AP 的收包 kfifo 只有 1024 字节：一次最多交 4 包（约 548 字节）
+        XCTAssertEqual(TftWiFiOTAClient.Timing.production.packetsPerSend, 4)
+        XCTAssertEqual(4 * (TftWiFiOta.packetSize + 9), 548)
+        XCTAssertLessThan(548, 1024 - TftWiFiOta.packetSize)
+    }
+}

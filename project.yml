@@ -65,12 +65,39 @@ targets:
         UIApplicationSupportsIndirectInputEvents: true
         UIViewControllerBasedStatusBarAppearance: true
 
+  NinebotDebugTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Tests/NinebotDebugTests
+        excludes:
+          - "Fixtures/**"
+      # 整个目录按文件夹引用拷进测试包：参考帧序列在包内是 Fixtures/wifi_ota_golden.json
+      - path: Tests/NinebotDebugTests/Fixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: NinebotDebug
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.reawork.tftpatcher.tests
+        GENERATE_INFOPLIST_FILE: YES
+
 schemes:
   NinebotDebug:
     build:
       targets:
         NinebotDebug: all
+        NinebotDebugTests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        # 回环测试要占端口，几个测试目标之间不并行
+        - name: NinebotDebugTests
+          parallelizable: false
+          randomExecutionOrder: false
     archive:
       config: Release
