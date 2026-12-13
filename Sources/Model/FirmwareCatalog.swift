@@ -504,10 +504,10 @@ enum FirmwareCatalog {
         return nil
     }
 
-    static func loadExternal(url: URL) throws -> Data {
+    static func loadExternal(url: URL, requiresBlockAlignment: Bool) throws -> Data {
         let data = try Data(contentsOf: url)
         guard !data.isEmpty else { throw BLEError.message("固件文件为空") }
-        guard data.count % 8 == 0 else {
+        if requiresBlockAlignment, !data.count.isMultiple(of: 8) {
             throw BLEError.message("固件大小必须是 8 的倍数（当前 \(data.count) 字节）")
         }
         return data

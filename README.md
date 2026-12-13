@@ -149,8 +149,8 @@ IAP CRC = ~sum(bytes)（逐字节求和取反，不是 CRC32）
 | MZMIX25_stock.bin / _speed.bin | 10c06f9f… / c0023c8f… |
 | TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin | 6610f143cc2c11b0 |
 
-完整值见 `Sources/Model/FirmwareCatalog.swift`。App 会先校验大小再校验 SHA-256，
-任何一个不符都会拒绝写入（自定义文件除外，只校验 8 字节对齐）。
+内置固件须通过大小与 SHA-256 校验才能写入，完整哈希见 `Sources/Model/FirmwareCatalog.swift`。
+导入自定义 DIS 时检查 8 字节对齐。自定义 TFT 按文件原始字节导入，允许非 8 字节对齐的包。
 
 ## 已知限制
 

@@ -1150,7 +1150,7 @@ struct RootView: View {
             }
             do {
                 let data = try await Task.detached(priority: .userInitiated) {
-                    try FirmwareCatalog.loadExternal(url: url)
+                    try FirmwareCatalog.loadExternal(url: url, requiresBlockAlignment: target == .dis)
                 }.value
                 let firmware = CustomFirmware(name: url.lastPathComponent, data: data)
                 switch target {
