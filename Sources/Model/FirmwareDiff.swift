@@ -22,7 +22,14 @@ enum FirmwareDiff {
     }
 
     static func compareAll(profile: FirmwareProfile) -> [Comparison] {
-        let baseAsset = FirmwareCatalog.stock(for: profile)
+        guard let baseAsset = FirmwareCatalog.stock(for: profile) else {
+            return [Comparison(title: "无法对比固件", baseName: "", variantName: "",
+                               summary: "此方案暂无原厂包", runs: [], samples: [], failed: true)]
+        }
+        guard !baseAsset.bundledAsOriginal else {
+            return [Comparison(title: "无法对比固件", baseName: baseAsset.fileName, variantName: "",
+                               summary: "原厂包未通过封装校验，无法对比明文", runs: [], samples: [], failed: true)]
+        }
         guard let base = FirmwareCatalog.readBundled(baseAsset.plainFileName) else {
             return [Comparison(title: "无法读取基线", baseName: "", variantName: "",
                                summary: "内置固件缺失", runs: [], samples: [], failed: true)]
@@ -30,7 +37,10 @@ enum FirmwareDiff {
 
         var variants: [(String, FirmwareAsset)] = []
         let speed = FirmwareCatalog.speed(for: profile)
-        if speed.fileName != baseAsset.fileName { variants.append(("显示解锁", speed)) }
+        if speed.fileName != baseAsset.fileName {
+            let title = profile.manualFirmwareWriteNote == nil ? "显示解锁" : speed.label
+            variants.append((title, speed))
+        }
         if let v = FirmwareCatalog.voltage(for: profile, stock: true) { variants.append(("原厂 + 时间电压", v)) }
         if let v = FirmwareCatalog.voltage(for: profile, stock: false) { variants.append(("显示解锁 + 时间电压", v)) }
         if let v = FirmwareCatalog.rescue(for: profile) { variants.append(("救砖包", v)) }

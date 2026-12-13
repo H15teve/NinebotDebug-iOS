@@ -41,10 +41,28 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum TftWriteTransport: String, CaseIterable {
+    case wifi = "Wi-Fi"
+    case bluetooth = "蓝牙"
+
+    var instructions: String {
+        switch self {
+        case .wifi: return "将通过 Wi-Fi 写入 TFT。请允许加入仪表热点和访问本地网络，写入时保持 App 在前台。"
+        case .bluetooth: return "将通过蓝牙写入 TFT。写入时请保持车辆蓝牙连接。"
+        }
+    }
+}
+
 struct AlertState: Identifiable {
+    struct Action {
+        let label: String
+        let run: () -> Void
+    }
+
     let id = UUID()
     let title: String
     let message: String
+    var action: Action? = nil
 }
 
 @MainActor
@@ -77,15 +95,25 @@ final class AppModel: ObservableObject {
     @Published var pBreathe = (r: 255, g: 105, b: 180)
     @Published var powerSample: PowerDiagnostic.Sample?
     @Published var powerPeak: PowerPeak.Snapshot?
+    @Published private(set) var powerPolling: PowerPolling?
+    @Published private(set) var powerPollingError: String?
+    @Published private(set) var displayCapEnabled: Bool?
     @Published var extraBusy = false
     @Published private(set) var mz3SpeedDisplay: Mz3SpeedDisplay?
     @Published var lastDeviceID: UUID?
     @Published var lastDeviceName = ""
-    @Published var profile: FirmwareProfile = .untested
+    @Published var profile: FirmwareProfile = .untested {
+        didSet {
+            guard profile != oldValue else { return }
+            stopPowerPolling()
+            displayCapEnabled = nil
+        }
+    }
 
     // 固件
     @Published var customDIS: CustomFirmware?
     @Published var customTFT: CustomFirmware?
+    @Published var tftWriteTransport: TftWriteTransport = .wifi
     @Published var checks: [String: String] = [:]
 
     // 操作
@@ -110,6 +138,7 @@ final class AppModel: ObservableObject {
     let client: VehicleBLEClient
     private let keyStore = PairingKeyStore()
     private var connectedDeviceID: UUID?
+    private var powerPollingTask: Task<Void, Never>?
 
     private let disclaimerKey = "ninebot.disclaimer.accepted.v1"
 
@@ -182,7 +211,7 @@ final class AppModel: ObservableObject {
     }
 
     func startScan(unfiltered: Bool = false) {
-        guard !scanning else { return }
+        guard !busy, !scanning else { return }
         scanning = true
         hits = []
         status = unfiltered ? "无过滤扫描中…" : "扫描中，请让车辆仪表保持通电…"
@@ -190,10 +219,12 @@ final class AppModel: ObservableObject {
     }
 
     func showScanner() {
+        guard !busy else { return }
         showScanSheet = true
     }
 
     func reconnectLast() {
+        guard !busy else { return }
         guard let id = lastDeviceID, !lastDeviceName.isEmpty else {
             alert = AlertState(title: "没有可重连的设备", message: "先扫描连接一次，之后就可以绕过扫描直连。")
             return
@@ -209,6 +240,7 @@ final class AppModel: ObservableObject {
     }
 
     func connect(_ hit: ScanHit) {
+        guard !busy else { return }
         showScanSheet = false
         resetConnection()
         connectedDeviceID = hit.id
@@ -232,6 +264,7 @@ final class AppModel: ObservableObject {
     }
 
     func disconnect() {
+        guard !busy else { return }
         client.disconnect()
         resetConnection()
         deviceTitle = "未连接"
@@ -245,8 +278,11 @@ final class AppModel: ObservableObject {
         authenticated = false
         identity = nil
         mz3SpeedDisplay = nil
+        displayCapEnabled = nil
         lightingLoaded = false
         lighting = LightingProtocol.defaults
+        stopPowerPolling()
+        powerSample = nil
         powerPeak = nil
         throttleLoaded = false
         throttleInputs = nil
@@ -272,12 +308,12 @@ final class AppModel: ObservableObject {
         let code = String(serial.prefix(4)).uppercased()
         let target: FirmwareProfile?
         switch code {
-        case "0WDA": target = .untested
+        case "0WDA": target = .mzmix2024
         case "4LDA", "4LDB": target = .mz3_30
         case "36DB": target = .fz3_110
         case "36DC": target = .fz330
         case "0MDA": target = .cz90
-        case "2PDE": target = .mzmix25
+        case "2PDD", "2PDE": target = .mzmix25
         case "1RDA", "1RDF": target = .mmax2
         case "0KDK": target = .f2z110max
         default: target = nil
@@ -411,7 +447,7 @@ final class AppModel: ObservableObject {
                 var output: [String: String] = [:]
                 for asset in assets {
                     do {
-                        _ = try FirmwareCatalog.load(asset)
+                        try FirmwareCatalog.validate(asset)
                         output[asset.fileName] = "OK"
                     } catch {
                         output[asset.fileName] = error.localizedDescription
@@ -424,7 +460,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func requestWrite(_ kind: WriteKind) {
+    func requestWrite(_ kind: WriteKind, transport: TftWriteTransport? = nil) {
         guard selfTestOK == true else {
             alert = AlertState(
                 title: "请先运行协议自检",
@@ -436,16 +472,16 @@ final class AppModel: ObservableObject {
             alert = AlertState(title: "尚未认证", message: "请先完成 Encryption2 认证，再执行固件写入。")
             return
         }
-        guard !busy, !extraBusy, validateSpecialFirmwareTarget(kind) else { return }
-        let selectedProfile = profile
-        let selectedDevice = connectedDeviceID
-        let selectedSerial = identity?.serial
-        let request = kind.describe(profile: selectedProfile,
+        guard !busy, !extraBusy, !throttleBusy, validateSpecialFirmwareTarget(kind) else { return }
+        let selection = writeSelection(for: kind)
+        let tftTransport = kind.isTFT ? (transport ?? tftWriteTransport) : nil
+        let request = kind.describe(profile: selection.profile,
                                     customDIS: customDIS,
                                     customTFT: customTFT)
+        let transportInstructions = tftTransport.map { "\n\n\($0.instructions)" } ?? ""
         confirm = ConfirmState(
             title: "确认写入：\(request.title)",
-            message: request.message,
+            message: request.message + transportInstructions,
             confirmLabel: "继续",
             destructive: true,
             onConfirm: { [weak self] in
@@ -454,17 +490,12 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     self.confirm = ConfirmState(
                         title: "二次确认",
-                        message: "写入前请确认目标车型为【\(selectedProfile.rawValue)】，车辆电量充足且不要断电。写错板型或断电可能导致仪表无法启动。",
-                        confirmLabel: "确认写入",
+                        message: "写入前请确认目标车型为【\(selection.profile.rawValue)】，车辆电量充足且不要断电。写错板型或断电可能导致仪表无法启动。",
+                        confirmLabel: tftTransport.map { "通过 \($0.rawValue) 写入" } ?? "确认写入",
                         destructive: true,
                         onConfirm: { [weak self] in
                             guard let self else { return }
-                            guard self.profile == selectedProfile, self.connectedDeviceID == selectedDevice,
-                                  self.identity?.serial == selectedSerial else {
-                                self.alert = AlertState(title: "车辆或固件方案已改变", message: "请重新选择要写入的固件。")
-                                return
-                            }
-                            self.executeWrite(kind)
+                            self.executeWrite(kind, selection: selection, tftTransport: tftTransport)
                         }
                     )
                 }
@@ -472,22 +503,59 @@ final class AppModel: ObservableObject {
         )
     }
 
+    private struct WriteSelection: Equatable {
+        let profile: FirmwareProfile
+        let deviceID: UUID?
+        let serial: String?
+        let customName: String?
+        let customData: Data?
+    }
+
+    private func writeSelection(for kind: WriteKind) -> WriteSelection {
+        let custom: CustomFirmware?
+        switch kind {
+        case .customDIS: custom = customDIS
+        case .customTFT: custom = customTFT
+        default: custom = nil
+        }
+        return WriteSelection(profile: profile, deviceID: connectedDeviceID, serial: identity?.serial,
+                              customName: custom?.name, customData: custom?.data)
+    }
+
     private var connectedModelCode: String? {
         identity.map { String(VehicleModelCatalog.normalize($0.serial).prefix(4)) }
     }
 
-    var canUseMmax2Tft: Bool {
+    var canWriteMmax2TftReferences: Bool {
         connected && authenticated && connectedDeviceID != nil
             && profile == .mmax2 && connectedModelCode == "1RDA"
     }
 
+    var canWriteSelectedManualProfile: Bool {
+        switch profile {
+        case .mzmax2025: return connectedModelCode == "2PDA"
+        case .nzmix, .f90m: return identity.map { VehicleModelCatalog.find($0.serial) == nil } == true
+        default: return true
+        }
+    }
+
     private func validateSpecialFirmwareTarget(_ kind: WriteKind) -> Bool {
-        if kind == .mmax2TftCardToggle || (kind == .tftStock && profile == .mmax2) {
-            guard canUseMmax2Tft else {
-                alert = AlertState(title: "车辆型号不匹配", message: "请连接并认证序列号以 1RDA 开头的 MMAX2 110P，再选择该车型的固件方案。")
+        if kind == .mmax2TftReference || kind == .mmax2TftCardToggle {
+            guard canWriteMmax2TftReferences else {
+                alert = AlertState(title: "车辆型号不匹配", message: "请连接并认证序列号以 1RDA 开头的 MMAX2 110P。")
                 return false
             }
             return true
+        }
+        if kind == .disStock || kind == .disSpeed || kind == .tftStock {
+            guard canWriteSelectedManualProfile else {
+                alert = AlertState(title: "车辆型号不匹配", message: "当前车辆的识别结果与手选固件方案不符。")
+                return false
+            }
+            if kind == .disStock, FirmwareCatalog.stock(for: profile)?.bundledAsOriginal != false {
+                alert = AlertState(title: "原厂固件不可写入", message: "当前方案没有通过写入格式校验的原厂包。")
+                return false
+            }
         }
         let code = connectedModelCode
         if code == "36DB", profile != .fz3_110, kind != .customDIS, kind != .customTFT {
@@ -533,11 +601,12 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    private func executeWrite(_ kind: WriteKind) {
-        guard authenticated, !busy, !extraBusy, validateSpecialFirmwareTarget(kind) else { return }
-        let writeProfile = profile
-        let writeDevice = connectedDeviceID
-        let writeSerial = identity?.serial
+    private func executeWrite(_ kind: WriteKind, selection: WriteSelection, tftTransport: TftWriteTransport?) {
+        guard authenticated, writeSelection(for: kind) == selection else {
+            alert = AlertState(title: "车辆或固件方案已改变", message: "请重新确认要写入的固件。")
+            return
+        }
+        guard !busy, !extraBusy, !throttleBusy, validateSpecialFirmwareTarget(kind) else { return }
         busy = true
         progress = 0
         otaStartedAt = Date()
@@ -546,7 +615,8 @@ final class AppModel: ObservableObject {
         otaMsPerPacket = 0
         progressDetail = "固件已校验，准备写入 · 剩余时间计算中"
         stage = "准备固件…"
-        appendLog("===== 开始写入 \(kind.logTitle) =====")
+        let route = tftTransport.map { "（\($0.rawValue)）" } ?? ""
+        appendLog("===== 开始写入 \(kind.logTitle)\(route) =====")
         Task {
             UIApplication.shared.isIdleTimerDisabled = true
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -554,12 +624,12 @@ final class AppModel: ObservableObject {
                 busy = false
                 UIApplication.shared.isIdleTimerDisabled = false
             }
+            var wifiPreparing = false
             do {
-                guard authenticated, profile == writeProfile, connectedDeviceID == writeDevice,
-                      identity?.serial == writeSerial else {
+                guard authenticated, writeSelection(for: kind) == selection else {
                     throw BLEError.message("车辆或固件方案已改变，请重新确认后再写入")
                 }
-                let firmware = try kind.loadData(profile: writeProfile,
+                let firmware = try kind.loadData(profile: selection.profile,
                                                  customDIS: customDIS,
                                                  customTFT: customTFT)
                 appendLog("[FW] \(kind.logTitle) size=\(firmware.count) sha256=\(sha256Hex(firmware).prefix(16))…")
@@ -578,15 +648,29 @@ final class AppModel: ObservableObject {
                         self.updateOTAETA(packetIndex: index, packetCount: total, percent: percent)
                     }
                 }
-                switch kind {
-                case .tftStock, .mz3TftEgg, .mzMixPowerPanel, .mmax2TftCardToggle, .customTFT:
+                switch tftTransport {
+                case .wifi:
+                    wifiPreparing = true
+                    let hotspot = try await client.readTftWiFiInfo(onStage: onStage)
+                    guard authenticated, writeSelection(for: kind) == selection else {
+                        throw BLEError.message("蓝牙连接在读取仪表热点信息后中断，请重新认证再写入")
+                    }
+                    try await TftWiFiNetwork.withHotspot(hotspot, onStage: onStage) {
+                        try await TftWiFiOTAClient().write(
+                            firmware: firmware, host: hotspot.host,
+                            onBegin: { wifiPreparing = false }, onStage: onStage, onProgress: onProgress
+                        )
+                    }
+                case .bluetooth:
                     try await client.writeTFT(firmware: firmware, onStage: onStage, onProgress: onProgress)
-                default:
+                case nil:
                     try await client.writeDIS(firmware: firmware, onStage: onStage, onProgress: onProgress)
                 }
                 mz3SpeedDisplay = nil
+                displayCapEnabled = nil
                 lightingLoaded = false
                 lighting = LightingProtocol.defaults
+                powerSample = nil
                 powerPeak = nil
                 progress = 1
                 stage = "写入完成"
@@ -598,13 +682,26 @@ final class AppModel: ObservableObject {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
                 status = error.localizedDescription
                 appendLog("===== 写入失败：\(error.localizedDescription) =====")
-                alert = AlertState(title: "写入中断", message: error.localizedDescription)
+                if wifiPreparing, !(error is CancellationError), authenticated, writeSelection(for: kind) == selection {
+                    alert = AlertState(title: "TFT Wi-Fi 连接失败", message: error.localizedDescription,
+                                       action: .init(label: "改用蓝牙") { [weak self] in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                            guard let self, self.authenticated, self.writeSelection(for: kind) == selection else {
+                                self?.alert = AlertState(title: "车辆或固件方案已改变", message: "请重新确认要写入的固件。")
+                                return
+                            }
+                            self.requestWrite(kind, transport: .bluetooth)
+                        }
+                    })
+                } else {
+                    alert = AlertState(title: "写入中断", message: error.localizedDescription)
+                }
             }
         }
     }
 
     func setHandleLight(_ color: Color) {
-        guard authenticated, !busy else { return }
+        guard authenticated, !busy, !extraBusy else { return }
         let ui = UIColor(color)
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         ui.getRed(&r, green: &g, blue: &b, alpha: &a)
@@ -872,6 +969,103 @@ final class AppModel: ObservableObject {
         runExtra("读取功率峰值") { self.powerPeak = try await self.client.readPowerPeak() }
     }
 
+    enum PowerPolling: Equatable {
+        case diagnostic
+        case peak
+    }
+
+    func togglePowerPolling(_ target: PowerPolling) {
+        if powerPolling == target {
+            stopPowerPolling()
+            return
+        }
+        guard profile == .mzmix2024, authenticated, !busy, !extraBusy, !throttleBusy else { return }
+        powerPolling = target
+        powerPollingError = nil
+        extraBusy = true
+        let deviceID = connectedDeviceID
+        let client = self.client
+        powerPollingTask = Task { [weak self] in
+            defer {
+                self?.powerPollingTask = nil
+                self?.powerPolling = nil
+                self?.extraBusy = false
+            }
+            var failures = 0
+            while !Task.isCancelled, self?.authenticated == true, self?.connectedDeviceID == deviceID {
+                do {
+                    switch target {
+                    case .diagnostic:
+                        let sample = try await client.readPowerDiagnostic(polling: true)
+                        try Task.checkCancellation()
+                        self?.powerSample = sample
+                    case .peak:
+                        let snapshot = try await client.readPowerPeak(polling: true)
+                        try Task.checkCancellation()
+                        let current = self?.powerPeak?.settings
+                        let settings = current?.protocolVersion == snapshot.protocolVersion
+                            ? (current ?? snapshot.settings) : snapshot.settings
+                        self?.powerPeak = PowerPeak.Snapshot(settings: settings, flags: snapshot.flags,
+                                                            raw: snapshot.raw, peak: snapshot.peak,
+                                                            percent: snapshot.percent, tick: snapshot.tick)
+                    }
+                    failures = 0
+                    if self?.powerPollingError != nil { self?.powerPollingError = nil }
+                } catch {
+                    guard !Task.isCancelled, self?.authenticated == true else { return }
+                    failures = min(failures + 1, 3)
+                    let message = "实时读取失败，正在重试。上次读数可能已过期。"
+                    if self?.powerPollingError != message { self?.powerPollingError = message }
+                    if failures == 1 { self?.appendLog("[POWER] \(error.localizedDescription)") }
+                }
+                let delay = failures == 0 ? 500 : failures * 1000
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+            }
+        }
+    }
+
+    func stopPowerPolling() {
+        guard powerPolling != nil else { return }
+        powerPollingTask?.cancel()
+        powerPolling = nil
+        powerPollingError = nil
+    }
+
+    var canUseDisplayCap: Bool {
+        authenticated && profile == .mzmix2024 && connectedModelCode == "0WDA"
+    }
+
+    func readDisplayCap() {
+        updateDisplayCap(nil)
+    }
+
+    func toggleDisplayCap() {
+        guard let displayCapEnabled else { return }
+        updateDisplayCap(!displayCapEnabled)
+    }
+
+    private func updateDisplayCap(_ enabled: Bool?) {
+        guard canUseDisplayCap else { return }
+        let deviceID = connectedDeviceID
+        let serial = identity?.serial
+        runExtra(enabled == nil ? "读取表显修复状态" : "设置表显修复") {
+            do {
+                let state: Bool
+                if let enabled {
+                    state = try await self.client.setDisplayCap(enabled)
+                } else {
+                    state = try await self.client.readDisplayCap()
+                }
+                guard self.canUseDisplayCap, self.connectedDeviceID == deviceID,
+                      self.identity?.serial == serial else { return }
+                self.displayCapEnabled = state
+            } catch {
+                self.displayCapEnabled = nil
+                throw error
+            }
+        }
+    }
+
     func writePowerPeak() {
         guard let settings = powerPeak?.settings else { return }
         runExtra("写入功率峰值设置") {
@@ -937,7 +1131,7 @@ final class AppModel: ObservableObject {
     }
 
     private func runExtra(_ title: String, _ action: @escaping () async throws -> Void) {
-        guard authenticated, !extraBusy else { return }
+        guard authenticated, !busy, !extraBusy, !throttleBusy else { return }
         extraBusy = true
         Task {
             defer { extraBusy = false }
@@ -1064,10 +1258,18 @@ enum WriteKind {
     case mzMixPowerPanel
     case mz3SpeedToggleFirmware
     case mz3TftEgg
+    case mmax2TftReference
     case mmax2TftCardToggle
     case tftStock
     case customDIS
     case customTFT
+
+    var isTFT: Bool {
+        switch self {
+        case .tftStock, .mz3TftEgg, .mzMixPowerPanel, .mmax2TftReference, .mmax2TftCardToggle, .customTFT: return true
+        default: return false
+        }
+    }
 
     var logTitle: String {
         switch self {
@@ -1081,7 +1283,8 @@ enum WriteKind {
         case .mzMixPowerPanel: return "TFT 功率面板 v17"
         case .mz3SpeedToggleFirmware: return "MZ3 可控速度显示 DIS"
         case .mz3TftEgg: return "MZ3 TFT 彩蛋版"
-        case .mmax2TftCardToggle: return "MMAX2 TFT 投屏小窗开关"
+        case .mmax2TftReference: return FirmwareCatalog.mmax2TftReference.label
+        case .mmax2TftCardToggle: return FirmwareCatalog.mmax2TftCardToggle.label
         case .tftStock: return "TFT 原厂"
         case .customDIS: return "自定义 DIS 固件"
         case .customTFT: return "自定义 TFT 固件"
@@ -1096,14 +1299,17 @@ enum WriteKind {
     func describe(profile: FirmwareProfile, customDIS: CustomFirmware?, customTFT: CustomFirmware?) -> Description {
         switch self {
         case .disStock:
-            let asset = FirmwareCatalog.stock(for: profile)
+            guard let asset = FirmwareCatalog.stock(for: profile) else {
+                return Description(title: "DIS 原厂", message: "当前方案没有原厂恢复固件。")
+            }
+            let compatibility = profile.manualFirmwareWriteNote.map { "\n\n\($0)" } ?? ""
             return Description(title: asset.label,
-                               message: "\(asset.fileName)\nsize \(asset.size)\n\n将写入 DIS 板（0x01）。")
+                               message: "\(asset.fileName)\n\(asset.size) 字节\n\n将写入 DIS 板（0x01）。\(compatibility)")
         case .disSpeed:
             let asset = FirmwareCatalog.speed(for: profile)
-            let effect = profile == .fz3_110
+            let effect = profile.manualFirmwareWriteNote ?? (profile == .fz3_110
                 ? "仅解除仪表速度显示封顶。iOS 实车刷写待验证。"
-                : "只改写显示/限速相关数据，需自行承担合规与安全风险。"
+                : "只改写显示/限速相关数据，需自行承担合规与安全风险。")
             return Description(
                 title: asset.label,
                 message: "\(asset.fileName)\nsize \(asset.size)\n\(asset.thirdParty ? "⚠️ 第三方用户上传固件，请自行确认来源。\n" : "")"
@@ -1122,9 +1328,13 @@ enum WriteKind {
             let asset = FirmwareCatalog.mz3TftEgg
             return Description(title: asset.label,
                                message: "\(asset.fileName)\n将写入 MZ3 30 的 TFT 板（0x23）。仪表菜单开关需配套 DIS。")
-        case .mmax2TftCardToggle:
-            return describeMmax2Tft(FirmwareCatalog.mmax2TftCardToggle,
-                                   effect: "投屏小窗默认开启，可在仪表设置中切换。小窗开关已在 QEMU 验证。")
+        case .mmax2TftReference, .mmax2TftCardToggle:
+            let asset = self == .mmax2TftReference ? FirmwareCatalog.mmax2TftReference : FirmwareCatalog.mmax2TftCardToggle
+            return Description(
+                title: asset.label,
+                message: "\(asset.fileName)\n\(asset.size) 字节\n\n"
+                    + "来源为 M3 95C TFT v2.5.17，已在 QEMU 验证。MMAX2 110P 实车兼容性待验证。将写入 TFT 板（0x23）。"
+            )
         case .lightingFirmware:
             let asset = FirmwareCatalog.lightingFirmware
             return Description(
@@ -1149,13 +1359,12 @@ enum WriteKind {
             guard let asset = FirmwareCatalog.tft(for: profile) else {
                 return Description(title: "TFT 原厂", message: "当前型号没有 TFT 内置固件。")
             }
-            if profile == .mmax2 {
-                return describeMmax2Tft(asset, effect: "恢复原厂 TFT 界面。恢复后仪表设置中将移除投屏小窗开关。")
-            }
             let validation: String
             switch profile {
             case .fz3_110, .fz330:
                 validation = "\n\n文件与 MZ3 30 原厂 v607 的 SHA-256 一致，\(profile.rawValue) 尚未实车刷写验证。"
+            case .mzmax2025:
+                validation = "\n\n原厂 TFT 与 MZ3 30 v607 共用载荷。\(profile.manualFirmwareWriteNote ?? "")"
             default:
                 validation = ""
             }
@@ -1170,18 +1379,13 @@ enum WriteKind {
         }
     }
 
-    private func describeMmax2Tft(_ asset: FirmwareAsset, effect: String) -> Description {
-        Description(
-            title: asset.label,
-            message: "\(asset.fileName)\n\(asset.size) 字节\nSHA-256 \(asset.sha256)\n\n"
-                + "仅向已认证的 MMAX2 110P（1RDA）开放。将写入 TFT 板（0x23），版本为 v2.5.17。实车刷写待验证，写入时请保持仪表供电。\n\n"
-                + effect
-        )
-    }
-
     func loadData(profile: FirmwareProfile, customDIS: CustomFirmware?, customTFT: CustomFirmware?) throws -> Data {
         switch self {
-        case .disStock: return try FirmwareCatalog.load(FirmwareCatalog.stock(for: profile))
+        case .disStock:
+            guard let asset = FirmwareCatalog.stock(for: profile) else {
+                throw BLEError.message("当前方案没有原厂恢复固件")
+            }
+            return try FirmwareCatalog.load(asset)
         case .disSpeed: return try FirmwareCatalog.load(FirmwareCatalog.speed(for: profile))
         case .disVoltageStock:
             guard let asset = FirmwareCatalog.voltage(for: profile, stock: true) else {
@@ -1197,11 +1401,12 @@ enum WriteKind {
             return try FirmwareCatalog.load(FirmwareCatalog.mz3SpeedToggle)
         case .mz3TftEgg:
             return try FirmwareCatalog.load(FirmwareCatalog.mz3TftEgg)
-        case .mmax2TftCardToggle:
+        case .mmax2TftReference, .mmax2TftCardToggle:
             guard profile == .mmax2 else {
-                throw BLEError.message("投屏小窗固件仅适用于 MMAX2 110P")
+                throw BLEError.message("请先选择 MMAX2 110P 方案")
             }
-            return try FirmwareCatalog.load(FirmwareCatalog.mmax2TftCardToggle)
+            let asset = self == .mmax2TftReference ? FirmwareCatalog.mmax2TftReference : FirmwareCatalog.mmax2TftCardToggle
+            return try FirmwareCatalog.load(asset)
         case .lightingFirmware:
             return try FirmwareCatalog.load(FirmwareCatalog.lightingFirmware)
         case .lightingFirmwareV12:

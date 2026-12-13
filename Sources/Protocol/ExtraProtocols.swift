@@ -196,6 +196,37 @@ enum PBreathe {
     }
 }
 
+/// 对应上游 DisplayCapProtocol，DIS v601 的 F7 表显设置。
+enum DisplayCap {
+    private static let index: UInt8 = 0xF7
+    private static let version: UInt8 = 2
+    private static let limitKmh = 25
+
+    static func readRequest() -> Data { frame([]) }
+
+    static func setRequest(_ enabled: Bool) -> Data {
+        frame([version, enabled ? 1 : 0, UInt8(LightingProtocol.marker)])
+    }
+
+    static func isReply(_ value: Data) -> Bool {
+        value.count == 10 && value.u8(0) == 0x5A && value.u8(1) == 0xA5
+            && value.u8(2) == 3 && value.u8(3) == LightingProtocol.boardId
+            && value.u8(4) == LightingProtocol.btId && value.u8(5) == LightingProtocol.ackCommand
+            && value.u8(6) == Int(index) && value.u8(7) == Int(version)
+            && value.u8(8) <= 1 && value.u8(9) == limitKmh
+    }
+
+    static func enabled(from value: Data) throws -> Bool {
+        guard isReply(value) else { throw BLEError.message("仪表显示修复回执无效") }
+        return value.u8(8) == 1
+    }
+
+    private static func frame(_ payload: [UInt8]) -> Data {
+        Data([0x5A, 0xA5, UInt8(payload.count), UInt8(LightingProtocol.btId),
+              UInt8(LightingProtocol.boardId), UInt8(LightingProtocol.command), index] + payload)
+    }
+}
+
 /// 对应上游 PowerDiagnosticProtocol：只读 F4 功率快照。
 enum PowerDiagnostic {
     static let index = 0xF4

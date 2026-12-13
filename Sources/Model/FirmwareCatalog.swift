@@ -3,6 +3,7 @@ import Foundation
 enum FirmwareProfile: String, CaseIterable, Identifiable {
     case mzmix2024 = "MZMIX2024"
     case untested = "未测试固件"
+    case mzmax2025 = "MZMAX2025"
     case mz3_30 = "MZ3 30"
     case fz3_110 = "Fz3 110"
     case fz330 = "FZ330"
@@ -11,6 +12,8 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
     case mzmix25 = "MZ MIX 25"
     case f2z110 = "F2z 110"
     case f2z110max = "F2z 110 Max"
+    case nzmix = "NZMIX"
+    case f90m = "F90M / 老款 FZMix"
 
     var id: String { rawValue }
 
@@ -23,6 +26,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
         switch self {
         case .mzmix2024: return "原电压源 0xB1"
         case .untested: return "修正电压源 0x33"
+        case .mzmax2025: return "MZMAX2025 DIS v3.1.5"
         case .mz3_30: return "Mz3 30 v2.37.8412"
         case .fz3_110: return "Fz3 110 DIS v14.1.11"
         case .fz330: return "FZ330 DIS 61358"
@@ -31,27 +35,57 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
         case .mzmix25: return "MZ MIX 25 v3.1.5"
         case .f2z110: return "F2z 110 v865"
         case .f2z110max: return "F2z 110 Max v2401"
+        case .nzmix: return "NZMIX DIS v3.18 / v3.14"
+        case .f90m: return "F90M DIS v2.5.11"
         }
     }
 
     var isThirdPartySpeed: Bool {
-        self == .mmax2 || self == .mzmix25 || self == .cz90 || self == .fz3_110
+        FirmwareCatalog.speed(for: self).thirdParty
+    }
+
+    var disWriteTitle: String {
+        switch self {
+        case .mzmax2025: return "写入 DIS 候选显示固件"
+        case .nzmix: return "写入 DIS 显示固件 v3.14"
+        case .f90m: return "写入 DIS 速度固件 v2.5.11"
+        default: return "写入显示解锁"
+        }
+    }
+
+    var manualFirmwareWriteNote: String? {
+        switch self {
+        case .mzmax2025:
+            return "需手动确认实车为 MZMAX2025。序列号前缀 2PDA 也用于 MMAX2 110P。原厂 DIS v3.1.5 与 TFT v607 为上游核对的共用载荷。候选 DIS 只调整了部分阈值，实车表现待验证。"
+        case .nzmix:
+            return "两份固件由 Zeus 提供，目标板兼容性待验证。v3.18 原厂包仅供核对哈希，封装校验未通过，暂不可用于恢复。"
+        case .f90m:
+            return "第三方用户上传固件，封装校验通过。目标车型、目标板和实车写入待验证，暂无原厂恢复包。"
+        default:
+            return nil
+        }
     }
 }
 
 struct FirmwareAsset {
     let fileName: String
-    /// 原始 .bin（TEA 加密包）的 SHA-256，与上游发布一致
+    /// 上游原始 .bin 的 SHA-256。
     let sha256: String
-    /// 包里实际存放的明文的 SHA-256（写入前会重新加密并核对上面那个值）
-    let plainSha256: String
+    /// App 内明文的 SHA-256。没有经验证的明文时，仅内置原始 BIN 供核对。
+    let plainSha256: String?
     let size: Int
     let label: String
     let thirdParty: Bool
-
     /// App 内保存的是解密后的固件，写入前再加密；这样 IPA 能被 zip 正常压缩。
     var plainFileName: String { fileName.replacingOccurrences(of: ".bin", with: ".fw") }
+    var bundledAsOriginal: Bool { plainSha256 == nil }
+    var bundledFileName: String { bundledAsOriginal ? fileName : plainFileName }
     var shortName: String { fileName.replacingOccurrences(of: "_blueEncrypt.bin", with: "") }
+
+    func labeled(_ label: String) -> FirmwareAsset {
+        FirmwareAsset(fileName: fileName, sha256: sha256, plainSha256: plainSha256,
+                      size: size, label: label, thirdParty: thirdParty)
+    }
 }
 
 enum FirmwareCatalog {
@@ -197,6 +231,36 @@ enum FirmwareCatalog {
         size: 412_736, label: "MZ MIX 25 解速（第三方上传）", thirdParty: true
     )
 
+    // MARK: - 手选车型（Android 上游 2.8.2–2.8.4）
+
+    static let mzmax2025Candidate = FirmwareAsset(
+        fileName: "MZMAX2025_DIS_candidate.bin",
+        sha256: "1193810dc6e84fab9ebcdbff7bb91c771389c7f80ccad8a0d03e89953274480b",
+        plainSha256: "bc0aba8c5ac95298f8a19a9a6e8260a5809fc19df367591b0bfee8c60cbbee89",
+        size: 412_736, label: "MZMAX2025 DIS v3.1.5 候选显示固件（拾贰提供，未实车验证）", thirdParty: true
+    )
+
+    static let nzmixStock = FirmwareAsset(
+        fileName: "NZMIX_DIS_v318_stock.bin",
+        sha256: "1e38af0528ecd3727ba160701afa93f089bee0ffbb3f7b97a86c382d15760cd5",
+        plainSha256: nil,
+        size: 102_408, label: "NZMIX 原厂 DIS v3.18（Zeus 提供，仅核对哈希）", thirdParty: true
+    )
+
+    static let nzmixDisplay = FirmwareAsset(
+        fileName: "NZMIX_DIS_v314_displayv4.bin",
+        sha256: "d074a84e0ce663bb2f620964222ac7c4d69b177df6d53a136374b70f42503d67",
+        plainSha256: "9fcc92dbf17f647a59ad0ef94f72695950831e8bee81d01b11025caf1effc063",
+        size: 102_408, label: "NZMIX DIS v3.14 displayv4（Zeus 提供，未实车验证）", thirdParty: true
+    )
+
+    static let f90mSpeed = FirmwareAsset(
+        fileName: "F90M_DIS_v2_5_11_speed.bin",
+        sha256: "a55c25797249abb41282b1095c1d096d46562d8d8e8e663c3e4d99c56ea9a12c",
+        plainSha256: "984ff4793011bc3033bc46e4097adf4b61338697dd3dbf376ac476c1743e683c",
+        size: 103_688, label: "F90M / 老款 FZMix DIS v2.5.11（第三方上传，未实车验证）", thirdParty: true
+    )
+
     // MARK: F2z 110 MAX（上游 2.7.0 / 2.7.1 新增）
 
     static let f2zStock = FirmwareAsset(
@@ -250,18 +314,18 @@ enum FirmwareCatalog {
         size: 1_791_280, label: "TFT 原厂 Z019CYX25E8C8297 v341", thirdParty: false
     )
 
-    static let mmax2StockTft = FirmwareAsset(
-        fileName: "MMAX2_110P_TFT_v2.5.17_stock.bin",
+    static let mmax2TftReference = FirmwareAsset(
+        fileName: "MMAX2_110P_TFT_v2.5.17_M3_95C_ref_stock.bin",
         sha256: "396e11b09dfaeb65e8ae8b43dce6bb09b0afa0bc03f083a3d3faeb25871bf6ff",
         plainSha256: "6bb1a33689c17538f527fd680a759abdc9f1339d07399ffb979c2ed4f37fbad4",
-        size: 4_006_600, label: "MMAX2 110P 原厂 TFT v2.5.17", thirdParty: false
+        size: 4_006_600, label: "MMAX2 110P · TFT v2.5.17 · 原厂参考", thirdParty: true
     )
 
     static let mmax2TftCardToggle = FirmwareAsset(
-        fileName: "MMAX2_110P_TFT_v2.5.17_card_toggle.bin",
+        fileName: "MMAX2_110P_TFT_v2.5.17_M3_95C_ref_card_toggle.bin",
         sha256: "4f1e95c53e51aba3bdd9f46177e922f0855c27d4ad8784e552a9e183b0c8ec30",
         plainSha256: "5c3aa17bacc36f5c2c388eb0b8c1181c0ec5bef19920779e0ca86fd0d90c62eb",
-        size: 4_015_128, label: "MMAX2 110P TFT 小窗开关版 v2.5.17", thirdParty: true
+        size: 4_015_128, label: "MMAX2 110P · TFT v2.5.17 · 投屏小窗开关（默认开启）", thirdParty: true
     )
 
     // MARK: - 选择
@@ -287,6 +351,9 @@ enum FirmwareCatalog {
         size: 4_019_008, label: "MZ3 30 TFT 原厂 v607（v2.5.15）", thirdParty: false
     )
 
+    static let mzmax2025Stock = mzmix25Stock.labeled("MZMAX2025 原厂 DIS v3.1.5（共用载荷）")
+    static let mzmax2025StockTft = mz3StockTft.labeled("MZMAX2025 原厂 TFT v607（共用载荷）")
+
     static let mz3TftEgg = FirmwareAsset(
         fileName: "MZ3_30_TFT_v607_egg.bin",
         sha256: "7f2810f16761186f21523a213d3c5a3bdf3430c1408f0dd57ff5a4ada0223d93",
@@ -302,9 +369,10 @@ enum FirmwareCatalog {
         size: 418_160, label: "MZ3 30 可控速度显示固件", thirdParty: false
     )
 
-    static func stock(for profile: FirmwareProfile) -> FirmwareAsset {
+    static func stock(for profile: FirmwareProfile) -> FirmwareAsset? {
         switch profile {
         case .mzmix2024, .untested: return disStock
+        case .mzmax2025: return mzmax2025Stock
         case .mz3_30: return mz3Original
         case .fz3_110: return fz3Stock
         case .fz330: return fz330Stock
@@ -313,12 +381,15 @@ enum FirmwareCatalog {
         case .mzmix25: return mzmix25Stock
         case .f2z110: return f2zStock
         case .f2z110max: return f2zMaxStock
+        case .nzmix: return nzmixStock
+        case .f90m: return nil
         }
     }
 
     static func speed(for profile: FirmwareProfile) -> FirmwareAsset {
         switch profile {
         case .mzmix2024, .untested: return disSpeed
+        case .mzmax2025: return mzmax2025Candidate
         case .mz3_30: return mz3Speed
         case .fz3_110: return fz3Speed
         case .fz330: return fz330Speed
@@ -327,6 +398,8 @@ enum FirmwareCatalog {
         case .mzmix25: return mzmix25Speed
         case .f2z110: return f2zSpeed
         case .f2z110max: return f2zMaxSpeed
+        case .nzmix: return nzmixDisplay
+        case .f90m: return f90mSpeed
         }
     }
 
@@ -342,8 +415,8 @@ enum FirmwareCatalog {
         switch profile {
         case .mzmix2024, .untested: return tftStock
         case .f2z110: return f2zTft
+        case .mzmax2025: return mzmax2025StockTft
         case .mz3_30, .fz3_110, .fz330: return mz3StockTft
-        case .mmax2: return mmax2StockTft
         default: return nil
         }
     }
@@ -374,7 +447,7 @@ enum FirmwareCatalog {
         case .mz3_30:
             assets += [mz3SpeedToggle, mz3TftEgg]
         case .mmax2:
-            assets.append(mmax2TftCardToggle)
+            assets += [mmax2TftReference, mmax2TftCardToggle]
         default:
             break
         }
@@ -383,19 +456,35 @@ enum FirmwareCatalog {
 
     // MARK: - 读取与校验
 
+    static func validate(_ asset: FirmwareAsset) throws {
+        if asset.bundledAsOriginal {
+            guard let original = readBundled(asset.bundledFileName) else {
+                throw BLEError.message("内置固件缺失：\(asset.bundledFileName)")
+            }
+            guard original.count == asset.size, sha256Hex(original) == asset.sha256 else {
+                throw BLEError.message("原始固件大小或 SHA-256 校验失败")
+            }
+        } else {
+            _ = try load(asset)
+        }
+    }
+
     static func load(_ asset: FirmwareAsset) throws -> Data {
+        guard let plainSha256 = asset.plainSha256 else {
+            throw BLEError.message("原始 BIN 的固件封装尚未通过校验，已阻止写入")
+        }
         guard let plain = readBundled(asset.plainFileName) else {
             throw BLEError.message("内置固件缺失：\(asset.plainFileName)")
         }
         guard plain.count == asset.size - 4 else {
             throw BLEError.message("固件大小不符（\(plain.count + 4) ≠ \(asset.size)），已阻止写入")
         }
-        guard sha256Hex(plain) == asset.plainSha256 else {
+        guard sha256Hex(plain) == plainSha256 else {
             throw BLEError.message("明文固件 SHA-256 校验失败，已阻止写入")
         }
         let encrypted = NinebotTEA().encrypt(plain)
         guard encrypted.count == asset.size, sha256Hex(encrypted) == asset.sha256 else {
-            throw BLEError.message("重新加密结果与原厂包不一致，已阻止写入")
+            throw BLEError.message("重新加密结果与原始包不一致，已阻止写入")
         }
         return encrypted
     }
@@ -416,8 +505,6 @@ enum FirmwareCatalog {
     }
 
     static func loadExternal(url: URL) throws -> Data {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url)
         guard !data.isEmpty else { throw BLEError.message("固件文件为空") }
         guard data.count % 8 == 0 else {

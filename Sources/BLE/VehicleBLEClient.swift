@@ -34,6 +34,12 @@ struct VehicleIdentity {
     }
 }
 
+struct TftWiFiInfo {
+    let ssid: String
+    let passphrase: String
+    let host: String
+}
+
 /// CoreBluetooth 版的 VehicleBleClient：帧格式、认证流程、IAP 时序与安卓版一致。
 final class VehicleBLEClient: NSObject {
     static let serviceNordic = CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
@@ -48,6 +54,12 @@ final class VehicleBLEClient: NSObject {
     private static let disBoardId = 1
     private static let tftBoardId = 0x23
     private static let protocolBtId = 0x3E
+    private static let cmdRead = 1
+    private static let cmdReadAck = 4
+    private static let tftWiFiSSIDRegister = 0xE3
+    private static let tftWiFiPassphraseRegister = 0xEB
+    private static let tftWiFiHostRegister = 0xEF
+    private static let tftWiFiDefaultHost = "192.168.1.1"
     private static let cmdIapBegin = 7
     private static let cmdIapWrite = 8
     private static let cmdIapCrc = 9
@@ -56,6 +68,9 @@ final class VehicleBLEClient: NSObject {
     private static let disHandleRgb1Index = 142
     private static let disHandleRgb2Index = 157
     private static let disIapLength = 128
+    private static let disIapFastLength = 224
+    private static let disFlashSectorSize = 4096
+    private static let encryptedFrameOverhead = 13
     private static let tftIapLength = 128
     private static let tftPacketInterval: UInt64 = 10_000_000
     private static let rgbInterval: UInt64 = 120_000_000
@@ -112,6 +127,8 @@ final class VehicleBLEClient: NSObject {
         let id: UUID
         let predicate: (Data) -> Bool
         let initial: Bool
+        let discardInvalidMAC: Bool
+        let logTraffic: Bool
         var interim: ((Data) -> Void)?
         let continuation: CheckedContinuation<Data, Error>
         var timeout: DispatchWorkItem?
@@ -334,6 +351,7 @@ final class VehicleBLEClient: NSObject {
         }
         try await runOnQueue {
             try self.encryption?.establish(password: key, auth: identity.authParameter)
+            self.receiveBuffer.removeAll(keepingCapacity: true)
             self.counter = 2
             self.highestReceived = -1
         }
@@ -356,6 +374,7 @@ final class VehicleBLEClient: NSObject {
         let secret = NinebotEncryption2.randomBytes(32)
         try await runOnQueue {
             try self.encryption?.establish(password: Array(secret[0..<16]), auth: identity.authParameter)
+            self.receiveBuffer.removeAll(keepingCapacity: true)
             self.counter = 2
             self.highestReceived = -1
         }
@@ -367,21 +386,20 @@ final class VehicleBLEClient: NSObject {
             try await Task.sleep(nanoseconds: 510_000_000)
         }
 
-        try await runOnQueue {
-            try self.encryption?.establishPairing(auth: identity.authParameter)
-            self.highestReceived = -1
-        }
-
         let reply = try await performRequest(
             initial: false,
             timeout: 60,
             predicate: { $0.count >= 7 && $0.u8(3) == 0x04 && $0.u8(5) == 0x5C && $0.u8(6) != 0 },
             interim: { frame in
-                if frame.u8(6) == 0 {
+                if frame.u8(3) == 0x04, frame.u8(5) == 0x5C, frame.u8(6) == 0 {
                     self.emitStatus("请在车辆按键上确认配对，最多等待 60 秒…")
                 }
-            }
+            },
+            discardInvalidMAC: true
         ) {
+            try self.encryption?.establishPairing(auth: identity.authParameter)
+            self.receiveBuffer.removeAll(keepingCapacity: true)
+            self.highestReceived = -1
             try self.sendEncryptedRequest(Hex.data("5AA5203E045C00") + Data(secret))
         }
 
@@ -390,6 +408,7 @@ final class VehicleBLEClient: NSObject {
 
         try await runOnQueue {
             try self.encryption?.establish(password: Array(secret[0..<16]), auth: identity.authParameter)
+            self.receiveBuffer.removeAll(keepingCapacity: true)
         }
         try await authenticate(identity)
         return Array(secret[0..<16])
@@ -400,6 +419,7 @@ final class VehicleBLEClient: NSObject {
             initial: false,
             timeout: 6,
             predicate: { $0.count >= 7 && $0.u8(3) == 0x04 && $0.u8(5) == 0x5D },
+            discardInvalidMAC: true,
             teardownOnTimeout: false
         ) {
             try self.sendEncryptedRequest(Hex.data("5AA50E3E045D00") + identity.serialBytes)
@@ -583,18 +603,20 @@ final class VehicleBLEClient: NSObject {
         return try PBreathe.color(from: reply)
     }
 
-    func readPowerDiagnostic() async throws -> PowerDiagnostic.Sample {
-        let reply = try await performRequest(initial: false, timeout: 5,
-                                             predicate: { PowerDiagnostic.isReply($0) },
-                                             teardownOnTimeout: false) {
-            try self.sendEncryptedRequest(PowerDiagnostic.readRequest())
+    func readPowerDiagnostic(polling: Bool = false) async throws -> PowerDiagnostic.Sample {
+        let session = try await runOnQueue { try self.requireLightingSession() }
+        let reply = try await performRequest(initial: false, timeout: polling ? 2 : 5,
+                                             predicate: PowerDiagnostic.isReply,
+                                             teardownOnTimeout: false, reportTimeoutStatus: false,
+                                             logTraffic: !polling) {
+            try self.sendLightingRequest(PowerDiagnostic.readRequest(), in: session)
         }
         return try PowerDiagnostic.sample(from: reply)
     }
 
-    func readPowerPeak() async throws -> PowerPeak.Snapshot {
+    func readPowerPeak(polling: Bool = false) async throws -> PowerPeak.Snapshot {
         let session = try await runOnQueue { try self.requireLightingSession() }
-        return try await exchangePowerPeak(PowerPeak.readRequest(), in: session)
+        return try await exchangePowerPeak(PowerPeak.readRequest(), in: session, polling: polling)
     }
 
     func writePowerPeak(_ settings: PowerPeak.Settings) async throws -> PowerPeak.Snapshot {
@@ -615,11 +637,12 @@ final class VehicleBLEClient: NSObject {
     }
 
     private func exchangePowerPeak(
-        _ request: Data, in session: NinebotEncryption2, protocolVersion: Int? = nil
+        _ request: Data, in session: NinebotEncryption2, protocolVersion: Int? = nil, polling: Bool = false
     ) async throws -> PowerPeak.Snapshot {
-        let reply = try await performRequest(initial: false, timeout: 5,
+        let reply = try await performRequest(initial: false, timeout: polling ? 2 : 5,
                                              predicate: { PowerPeak.isReply($0, protocolVersion: protocolVersion) },
-                                             teardownOnTimeout: false) {
+                                             teardownOnTimeout: false, reportTimeoutStatus: false,
+                                             logTraffic: !polling) {
             try self.sendLightingRequest(request, in: session)
         }
         return try PowerPeak.snapshot(from: reply)
@@ -637,6 +660,56 @@ final class VehicleBLEClient: NSObject {
             throw BLEError.message("蓝牙会话已改变，请重新读取灯效设置")
         }
         try sendEncryptedRequest(request)
+    }
+
+    // MARK: - MZMIX2024 速度显示
+
+    func readDisplayCap() async throws -> Bool {
+        try await updateDisplayCap(nil)
+    }
+
+    func setDisplayCap(_ enabled: Bool) async throws -> Bool {
+        try await updateDisplayCap(enabled)
+    }
+
+    private func updateDisplayCap(_ enabled: Bool?) async throws -> Bool {
+        try Task.checkCancellation()
+        let session = try await runOnQueue {
+            guard self.authenticated, self.identity?.serial.hasPrefix("0WDA") == true,
+                  let session = self.encryption else {
+                throw BLEError.message("请连接并认证 MZMIX2024")
+            }
+            guard !self.busy, self.pending == nil else {
+                throw BLEError.message("请等待当前固件或诊断操作完成")
+            }
+            self.busy = true
+            return session
+        }
+        defer { queue.sync { busy = false } }
+
+        if let enabled {
+            let acknowledged = try await exchangeDisplayCap(DisplayCap.setRequest(enabled), in: session)
+            guard acknowledged == enabled else {
+                throw BLEError.message("仪表显示修复写入未确认")
+            }
+        }
+        let actual = try await exchangeDisplayCap(DisplayCap.readRequest(), in: session)
+        if let enabled, enabled != actual {
+            throw BLEError.message("仪表显示修复回读与写入值不一致")
+        }
+        return actual
+    }
+
+    private func exchangeDisplayCap(_ request: Data, in session: NinebotEncryption2) async throws -> Bool {
+        let reply = try await performRequest(initial: false, timeout: 2,
+                                             predicate: DisplayCap.isReply,
+                                             teardownOnTimeout: false, reportTimeoutStatus: false) {
+            guard self.authenticated, self.encryption === session else {
+                throw BLEError.message("蓝牙会话已改变，请重新读取仪表显示状态")
+            }
+            try self.sendEncryptedRequest(request)
+        }
+        return try DisplayCap.enabled(from: reply)
     }
 
     // MARK: - MZ3 速度显示
@@ -684,39 +757,157 @@ final class VehicleBLEClient: NSObject {
 
     // MARK: - OTA
 
+    func readTftWiFiInfo(onStage: @escaping (String) -> Void) async throws -> TftWiFiInfo {
+        try Task.checkCancellation()
+        let session = try await runOnQueue {
+            guard self.authenticated, let session = self.encryption else {
+                throw BLEError.message("车辆尚未完成 Encryption2 认证")
+            }
+            guard !self.busy, self.pending == nil else {
+                throw BLEError.message("已有固件或诊断操作正在执行")
+            }
+            self.busy = true
+            return session
+        }
+        defer { queue.sync { busy = false } }
+
+        onStage("通过蓝牙读取 TFT 仪表热点信息")
+        // Reading the SSID asks the TFT to start its Wi-Fi access point.
+        let ssidBytes = try await readTftWiFiRegister(
+            Self.tftWiFiSSIDRegister, length: 16, timeout: 3.5, session: session
+        )
+        guard let ssid = Self.tftWiFiText(from: ssidBytes), !ssid.isEmpty else {
+            throw BLEError.message("仪表未返回有效的 Wi-Fi 名称")
+        }
+        let passphraseBytes = try await readTftWiFiRegister(
+            Self.tftWiFiPassphraseRegister, length: 8, timeout: 3.5, session: session
+        )
+        guard let passphrase = Self.tftWiFiText(from: passphraseBytes) else {
+            throw BLEError.message("仪表返回的 Wi-Fi 凭据格式无效")
+        }
+        // Some supported TFT versions omit the address register.
+        let hostBytes = try? await readTftWiFiRegister(
+            Self.tftWiFiHostRegister, length: 4, timeout: 2.5, session: session
+        )
+        try Task.checkCancellation()
+        try await runOnQueue { try self.requireTftWiFiSession(session) }
+        let host = hostBytes.flatMap(Self.tftWiFiHost(from:)) ?? Self.tftWiFiDefaultHost
+        return TftWiFiInfo(ssid: ssid, passphrase: passphrase, host: host)
+    }
+
+    private func readTftWiFiRegister(
+        _ register: Int, length: UInt8, timeout: TimeInterval, session: NinebotEncryption2
+    ) async throws -> Data {
+        try Task.checkCancellation()
+        let reply = try await performRequest(
+            initial: false,
+            timeout: timeout,
+            predicate: { Self.isTftWiFiReply($0, register: register) },
+            teardownOnTimeout: false,
+            reportTimeoutStatus: false
+        ) {
+            try self.requireTftWiFiSession(session)
+            try self.sendEncryptedRequest(Self.buildBoardPlainFrame(
+                board: Self.tftBoardId, command: Self.cmdRead, index: register, data: Data([length])
+            ))
+        }
+        return Self.iapPayload(reply)
+    }
+
+    private func requireTftWiFiSession(_ session: NinebotEncryption2) throws {
+        guard authenticated, encryption === session else {
+            throw BLEError.message("蓝牙会话已改变，请重新连接仪表")
+        }
+    }
+
+    private static func isTftWiFiReply(_ frame: Data, register: Int) -> Bool {
+        frame.count >= 7
+            && frame.u8(3) == tftBoardId
+            && frame.u8(4) == protocolBtId
+            && frame.u8(5) == cmdReadAck
+            && frame.u8(6) == register
+    }
+
+    private static func tftWiFiText(from bytes: Data) -> String? {
+        String(data: bytes.prefix(while: { $0 != 0 }), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func tftWiFiHost(from bytes: Data) -> String? {
+        guard bytes.count >= 4 else { return nil }
+        let wireOrder = Array(bytes.prefix(4))
+        let reversedOrder = Array(wireOrder.reversed())
+        let addresses = wireOrder.starts(with: [192, 168]) ? [wireOrder, reversedOrder] : [reversedOrder, wireOrder]
+        for address in addresses {
+            let first = address[0]
+            let second = address[1]
+            let last = address[3]
+            let isLocal = first == 10
+                || (first == 172 && (16...31).contains(second))
+                || (first == 192 && second == 168)
+                || (first == 169 && second == 254)
+            if isLocal, last != 0, last != 255 {
+                return address.map(String.init).joined(separator: ".")
+            }
+        }
+        return nil
+    }
+
     func writeDIS(
         firmware: Data,
         onStage: @escaping (String) -> Void,
         onProgress: @escaping (Int, Int, Int) -> Void
     ) async throws {
-        guard authenticated else { throw BLEError.message("车辆尚未完成 Encryption2 认证") }
-        busy = true
-        defer { busy = false }
+        guard !firmware.isEmpty, let firmwareSize = UInt32(exactly: firmware.count) else {
+            throw BLEError.message("DIS 固件大小无效")
+        }
+        let (connection, chunkLength) = try await runOnQueue {
+            guard self.authenticated, let peripheral = self.peripheral, let tx = self.txCharacteristic else {
+                throw BLEError.message("车辆尚未完成 Encryption2 认证")
+            }
+            guard !self.busy, self.pending == nil else {
+                throw BLEError.message("已有固件或诊断操作正在执行")
+            }
+            let writeType: CBCharacteristicWriteType = tx.properties.contains(.writeWithoutResponse)
+                ? .withoutResponse : .withResponse
+            let writeLimit = peripheral.maximumWriteValueLength(for: writeType)
+            guard writeLimit >= Self.disIapLength + Self.encryptedFrameOverhead else {
+                throw BLEError.message("当前蓝牙连接无法发送 128 字节 DIS 固件分包")
+            }
+            // Only write without response exposes the limit of a single ATT packet.
+            let fast = writeType == .withoutResponse
+                && writeLimit >= Self.disIapFastLength + Self.encryptedFrameOverhead
+            self.busy = true
+            return (self.connectionID, fast ? Self.disIapFastLength : Self.disIapLength)
+        }
+        defer { queue.sync { busy = false } }
 
         let checksum = ninebotIapChecksum(firmware)
-        let packetCount = (firmware.count + Self.disIapLength - 1) / Self.disIapLength
-        onStage("DIS OTA：trans_mode=1，IAP BEGIN，size=\(firmware.count)，packets=\(packetCount)")
+        let ranges = Self.disPacketRanges(firmwareLength: firmware.count, chunkLength: chunkLength)
+        let packetCount = ranges.count
+        let useFastChunks = chunkLength == Self.disIapFastLength
+        let mode = useFastChunks ? "224B 扇区对齐" : "128B 标准"
+        onStage("DIS OTA：\(mode)，IAP BEGIN，size=\(firmware.count)，packets=\(packetCount)")
 
         let begin = try await sendBoardIapAndWait(
             board: Self.disBoardId, command: Self.cmdIapBegin, index: 0,
-            data: Data.le32(UInt32(firmware.count)),
-            timeout: 3, stage: "DIS IAP BEGIN", minimumAckIndex: -1
+            data: Data.le32(firmwareSize),
+            timeout: 3, stage: "DIS IAP BEGIN", minimumAckIndex: -1, expectedConnection: connection
         )
         try Self.requireIapSuccess(begin, stage: "DIS IAP BEGIN")
 
         var retry = 0
         var packetIndex = 0
         while packetIndex < packetCount {
-            let offset = packetIndex * Self.disIapLength
-            let length = min(Self.disIapLength, firmware.count - offset)
-            var chunk = firmware.slice(offset, offset + length)
-            if chunk.count < Self.disIapLength {
+            let range = ranges[packetIndex]
+            var chunk = firmware.slice(range.lowerBound, range.upperBound)
+            if !useFastChunks, chunk.count < Self.disIapLength {
                 chunk.append(Data(repeating: 0, count: Self.disIapLength - chunk.count))
             }
             let response = try await sendBoardIapAndWait(
                 board: Self.disBoardId, command: Self.cmdIapWrite, index: packetIndex & 0xFF,
                 data: chunk, timeout: 5,
-                stage: "DIS IAP WRITE \(packetIndex)", minimumAckIndex: -1
+                stage: "DIS IAP WRITE \(packetIndex)", minimumAckIndex: -1, expectedConnection: connection
             )
             let status = response.u8(6)
             if status == 5 && retry < 3 {
@@ -736,12 +927,16 @@ final class VehicleBLEClient: NSObject {
         onStage(String(format: "DIS 分包完成，发送 IAP CRC 0x%08X", checksum))
         let crcReply = try await sendBoardIapAndWait(
             board: Self.disBoardId, command: Self.cmdIapCrc, index: 0,
-            data: Data.le32(checksum), timeout: 5, stage: "DIS IAP CRC", minimumAckIndex: -1
+            data: Data.le32(checksum), timeout: 5, stage: "DIS IAP CRC", minimumAckIndex: -1,
+            expectedConnection: connection
         )
         try Self.requireIapSuccess(crcReply, stage: "DIS IAP CRC")
 
         onStage("DIS IAP CRC 成功，发送 IAP RESET")
         try await runOnQueue {
+            guard self.connectionID == connection, self.authenticated else {
+                throw BLEError.message("蓝牙连接已改变，DIS 写入已停止")
+            }
             try self.sendEncryptedNoWait(
                 Self.buildBoardPlainFrame(board: Self.disBoardId, command: Self.cmdIapReset, index: 0, data: Data())
             )
@@ -749,6 +944,18 @@ final class VehicleBLEClient: NSObject {
         try await Task.sleep(nanoseconds: Self.resetSettle)
         onProgress(100, packetCount, packetCount)
         onStage("DIS OTA 完成；若蓝牙断开，等待仪表重启")
+    }
+
+    private static func disPacketRanges(firmwareLength: Int, chunkLength: Int) -> [Range<Int>] {
+        var ranges: [Range<Int>] = []
+        var offset = 0
+        while offset < firmwareLength {
+            let sectorRemaining = disFlashSectorSize - offset % disFlashSectorSize
+            let length = min(chunkLength, sectorRemaining, firmwareLength - offset)
+            ranges.append(offset..<(offset + length))
+            offset += length
+        }
+        return ranges
     }
 
     func writeTFT(
@@ -868,7 +1075,7 @@ final class VehicleBLEClient: NSObject {
 
     private func sendBoardIapAndWait(
         board: Int, command: Int, index: Int, data: Data,
-        timeout: TimeInterval, stage: String, minimumAckIndex: Int
+        timeout: TimeInterval, stage: String, minimumAckIndex: Int, expectedConnection: UUID? = nil
     ) async throws -> Data {
         do {
             return try await performRequest(
@@ -882,6 +1089,11 @@ final class VehicleBLEClient: NSObject {
                         && Self.isMatchingIapAck(frame, minimumAckIndex: minimumAckIndex)
                 }
             ) {
+                if let expectedConnection {
+                    guard self.connectionID == expectedConnection, self.authenticated else {
+                        throw BLEError.message("蓝牙连接已改变，DIS 写入已停止")
+                    }
+                }
                 try self.sendEncryptedRequest(
                     Self.buildBoardPlainFrame(board: board, command: command, index: index, data: data)
                 )
@@ -946,7 +1158,10 @@ final class VehicleBLEClient: NSObject {
         timeout: TimeInterval,
         predicate: @escaping (Data) -> Bool,
         interim: ((Data) -> Void)? = nil,
+        discardInvalidMAC: Bool = false,
         teardownOnTimeout: Bool = true,
+        reportTimeoutStatus: Bool = true,
+        logTraffic: Bool = true,
         send: @escaping () throws -> Void
     ) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
@@ -956,8 +1171,8 @@ final class VehicleBLEClient: NSObject {
                     return
                 }
                 var request = PendingRequest(
-                    id: UUID(), predicate: predicate, initial: initial, interim: interim,
-                    continuation: continuation, timeout: nil
+                    id: UUID(), predicate: predicate, initial: initial, discardInvalidMAC: discardInvalidMAC,
+                    logTraffic: logTraffic, interim: interim, continuation: continuation, timeout: nil
                 )
                 let requestID = request.id
                 let work = DispatchWorkItem { [weak self] in
@@ -968,7 +1183,9 @@ final class VehicleBLEClient: NSObject {
                         self.fail("车辆响应超时，已断开连接")
                     } else {
                         continuation.resume(throwing: BLEError.message("车辆没有回应（应答不匹配或固件不支持）"))
-                        self.emitStatus("认证超时，连接保留；可删除本机密钥后重新配对")
+                        if reportTimeoutStatus {
+                            self.emitStatus("认证超时，连接保留；可删除本机密钥后重新配对")
+                        }
                     }
                 }
                 request.timeout = work
@@ -1000,7 +1217,7 @@ final class VehicleBLEClient: NSObject {
     }
 
     private func enqueueWrite(_ data: Data) {
-        if data.count <= 24 { emitLog("TX \(Hex.spaced(data))") }
+        if data.count <= 24, pending?.logTraffic != false { emitLog("TX \(Hex.spaced(data))") }
         writeQueue.append(data)
         pumpWrites()
     }
@@ -1274,11 +1491,12 @@ extension VehicleBLEClient: CBCentralManagerDelegate, CBPeripheralDelegate {
                 offset += 1
                 continue
             }
-            let wireLength = Int(bytes[offset + 2]) + 13
+            let wireLength = Int(bytes[offset + 2]) + Self.encryptedFrameOverhead
             if bytes.count - offset < wireLength { break }
             let wire = Data(bytes[offset..<(offset + wireLength)])
             offset += wireLength
             dispatch(wire)
+            guard peripheral === self.peripheral else { return }
         }
         receiveBuffer = offset < bytes.count ? Data(bytes[offset...]) : Data()
     }
@@ -1293,13 +1511,24 @@ extension VehicleBLEClient: CBCentralManagerDelegate, CBPeripheralDelegate {
             } else {
                 guard let encryption else { throw BLEError.message("Encryption2 会话尚未建立") }
                 let decoded = try encryption.decryptFrame(wire)
-                guard decoded.valid else { throw BLEError.message("车辆响应 MAC 校验失败") }
+                guard decoded.valid else {
+                    if request.discardInvalidMAC {
+                        emitLog("已丢弃配对或认证期间 MAC 校验失败的回包")
+                        return
+                    }
+                    throw BLEError.message("车辆响应 MAC 校验失败")
+                }
                 if decoded.counter <= highestReceived { return }
                 highestReceived = decoded.counter
                 counter = max(counter, decoded.counter + 1)
                 plain = decoded.plain
             }
-            if plain.count <= 40 { emitLog("RX \(Hex.spaced(plain))") }
+            if request.logTraffic, plain.count <= 40,
+               !Self.isTftWiFiReply(plain, register: Self.tftWiFiSSIDRegister),
+               !Self.isTftWiFiReply(plain, register: Self.tftWiFiPassphraseRegister),
+               !Self.isTftWiFiReply(plain, register: Self.tftWiFiHostRegister) {
+                emitLog("RX \(Hex.spaced(plain))")
+            }
             guard plain.count >= 7, plain.count == plain.u8(2) + 7 else {
                 throw BLEError.message("车辆响应长度字段不一致")
             }

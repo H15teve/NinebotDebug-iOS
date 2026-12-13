@@ -78,7 +78,9 @@ open NinebotDebug.xcodeproj
 | **Xcode 直接 Run** | 有线连接，选自己的 Team，最省事 |
 
 免费 Apple ID 的限制：签名 7 天过期、最多 3 个自签 App、无法使用需要付费账号的 entitlement。
-本 App 只用蓝牙权限，没有特殊 entitlement，免费账号即可。
+TFT 的 Wi-Fi 写入需要签名和描述文件包含 `Resources/NinebotDebug.entitlements` 中的
+Hotspot Configuration 与 Access WiFi Information。使用 TFT Wi-Fi 时，请允许加入仪表热点及访问本地网络。
+如果签名没有这两项能力，可在 App 里手动选择 TFT 的蓝牙通道。
 
 打包命令（CI 里同样执行）：
 
@@ -98,7 +100,7 @@ zip -qry NinebotDebug-unsigned.ipa Payload
 | 设备标识 | MAC 地址 | `CBPeripheral.identifier`（iOS 不暴露 MAC） |
 | 配对密钥 | SharedPreferences + Android Keystore AES-GCM | Keychain（`WhenUnlockedThisDeviceOnly`），系统层加密 |
 | 写特征 | 优先 WRITE_NO_RESPONSE，250 ms 回调节流 | 优先 `.withoutResponse`，用 `canSendWriteWithoutResponse` + `peripheralIsReady` 背压 |
-| MTU | 手动 requestMtu | iOS 自动协商（BLE 4.2+ 通常 185），单帧 141 B 足够 |
+| DIS 分包 | 协商 MTU 达到要求时发送 224 字节，否则 128 字节 | 根据 CoreBluetooth 无应答写入上限选择 224 或 128 字节 |
 | 认证 | 每次操作前 `precomm()` | 连接后自动 `precomm()`，登录/配对复用已读身份 |
 | 扫描结束 | 8 秒后弹窗选择 | 8 秒后自动打开设备列表，不自动连接 |
 | 固件校验 | 大小 + SHA-256 常量 | 同样校验，失败直接拒绝写入 |
@@ -108,6 +110,11 @@ zip -qry NinebotDebug-unsigned.ipa Payload
 已实现：Encryption2 认证、临时配对、DIS IAP（原厂/显示解锁/时间电压 V1·V2）、
 TFT IAP、自定义固件导入、断点续传（TFT 协议返回 resumeIndex 时）、status=5 重传、IAP RESET。
 未实现：上游的启动图/全屏动画自定义包（上游本身也已移除）。
+
+TFT 写入默认通过 Wi-Fi。App 在蓝牙认证后读取仪表热点信息，确认 iPhone 已连接仪表 Wi-Fi，再通过 TCP 传输固件。
+在 TFT 区域可以手动选择蓝牙。热点或 TCP 连接在写入开始前失败时，可在提示中选择「改用蓝牙」，并重新确认写入。
+Wi-Fi 写入时需保持 App 在前台。
+MMAX2 110P 的 Wi-Fi 写入尚未实车验证。[安卓版 Wi-Fi OTA 实现](https://github.com/EVWD1337/NinebotDebug/pull/90)
 
 ## 协议速查（与代码常量一致）
 
@@ -185,3 +192,10 @@ F2z 110 Max DIS v2401 的原厂和显示解锁包已加入校验和差异查看�
 
 - 认证前可浏览所选车型的固件清单并离线校验，也可查看适用的 TFT、灯光和诊断入口。
 - 车辆读取、灯效发送和固件写入仍需认证。MZ3 速度显示操作继续核对已连接车辆的序列号。
+
+## iOS 2.8.5（Build 89）同步内容
+
+- 同步 Android 2.8.5 的 Encryption2 配对过渡处理及 DIS 224 字节分包。配对应答仍须通过 MAC 校验，写入开始时根据连接能力选择分包大小。
+- `0WDA` 自动选择 MZMIX2024。`2PDD` 自动选择 MZ MIX 25。MZMIX2024 增加 v12 固件的即时表显设置与功率实时读取，仍可手动读取快照。
+- 新增 MZMAX2025、NZMIX、F90M／老款 FZMix 手选方案。MZMAX2025 的 `2PDA` 也可能识别为 MMAX2，需手动确认车型。NZMIX v3.18 原厂包可核对哈希，写入格式尚未通过校验。F90M 方案没有原厂恢复包。
+- MMAX2 110P 参考 TFT v2.5.17 两份固件仍内置。MMAX2 的 TFT Wi-Fi 写入、此次新增方案及配对和 DIS 加速改动均待实车验证。

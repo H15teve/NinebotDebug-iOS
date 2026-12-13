@@ -42,21 +42,13 @@ struct FirmwareHashView: View {
     @ObservedObject var model: AppModel
 
     private var assets: [FirmwareAsset] {
-        [
-            FirmwareCatalog.stock(for: model.profile),
-            FirmwareCatalog.speed(for: model.profile),
-            FirmwareCatalog.voltage(for: model.profile, stock: true),
-            FirmwareCatalog.voltage(for: model.profile, stock: false),
-            FirmwareCatalog.rescue(for: model.profile),
-            FirmwareCatalog.tft(for: model.profile),
-            model.profile == .mmax2 ? FirmwareCatalog.mmax2TftCardToggle : nil,
-        ].compactMap { $0 }
+        FirmwareCatalog.assets(for: model.profile)
     }
 
     var body: some View {
         List {
             Section {
-                Text(FirmwareCatalog.stock(for: model.profile).fileName)
+                Text(FirmwareCatalog.stock(for: model.profile)?.fileName ?? "暂无原厂基线")
                     .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
             } header: {
@@ -73,7 +65,8 @@ struct FirmwareHashView: View {
                         Text("\(asset.size) B · \(asset.sha256)")
                             .font(.caption2.monospaced())
                             .foregroundStyle(.tertiary)
-                        Text(model.checks[asset.fileName] ?? "待校验")
+                        Text(asset.bundledAsOriginal && model.checks[asset.fileName] == "OK"
+                             ? "哈希已校验" : model.checks[asset.fileName] ?? "待校验")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(model.checks[asset.fileName] == "OK" ? .green : .orange)
                     }
@@ -82,7 +75,7 @@ struct FirmwareHashView: View {
             } header: {
                 Text("固件")
             } footer: {
-                Text("上面是上游 .bin 的 SHA-256；App 内保存解密后的明文，写入前重新加密并比对这里的值。")
+                Text("上面是上游 BIN 的 SHA-256。写入前重新加密已校验的明文并核对哈希。仅核对哈希的包可供查看。")
             }
         }
         .navigationTitle("固件哈希")
@@ -98,7 +91,7 @@ struct FirmwareDiffView: View {
     var body: some View {
         List {
             Section {
-                Text("基线：\(FirmwareCatalog.stock(for: model.profile).fileName)")
+                Text(FirmwareCatalog.stock(for: model.profile).map { "基线：\($0.fileName)" } ?? "暂无原厂基线")
                     .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
             }
