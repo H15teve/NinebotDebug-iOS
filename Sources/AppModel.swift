@@ -121,8 +121,11 @@ final class AppModel: ObservableObject {
         lastDeviceID = lastID
         lastDeviceName = lastName
         showDisclaimer = !defaults.bool(forKey: disclaimerKey)
-        client.onStatus = { [weak self] text in self?.status = text }
-        client.onLog = { [weak self] text in self?.appendLog(text) }
+        client.onStatus = { [weak self] text in
+            guard let self, self.status != text else { return }
+            self.status = text
+        }
+        client.onLog = { [weak self] text in self?.appendBLELog(text) }
         client.onRestoredConnection = { [weak self] id, name in
             guard let self, self.connectedDeviceID == nil else { return }
             self.connectedDeviceID = id
@@ -243,6 +246,8 @@ final class AppModel: ObservableObject {
         identity = nil
         mz3SpeedDisplay = nil
         lightingLoaded = false
+        lighting = LightingProtocol.defaults
+        powerPeak = nil
         throttleLoaded = false
         throttleInputs = nil
         hasSavedKey = false
@@ -397,16 +402,7 @@ final class AppModel: ObservableObject {
 
     func verifyProfile() {
         let profile = self.profile
-        let assets = [
-            FirmwareCatalog.stock(for: profile),
-            FirmwareCatalog.speed(for: profile),
-            FirmwareCatalog.voltage(for: profile, stock: true),
-            FirmwareCatalog.voltage(for: profile, stock: false),
-            FirmwareCatalog.rescue(for: profile),
-            FirmwareCatalog.tft(for: profile),
-            profile == .mz3_30 ? FirmwareCatalog.mz3SpeedToggle : nil,
-            profile == .mz3_30 ? FirmwareCatalog.mz3TftEgg : nil,
-        ].compactMap { $0 }
+        let assets = FirmwareCatalog.assets(for: profile)
 
         checks = [:]
         for asset in assets { checks[asset.fileName] = "校验中…" }
@@ -484,7 +480,7 @@ final class AppModel: ObservableObject {
         }
         let requiredCodes: Set<String>
         switch kind {
-        case .lightingFirmware:
+        case .lightingFirmware, .lightingFirmwareV12, .mzMixPowerPanel:
             guard profile == .mzmix2024 else { return false }
             requiredCodes = ["0WDA"]
         case .disRescue:
@@ -546,24 +542,29 @@ final class AppModel: ObservableObject {
                 appendLog("[FW] \(kind.logTitle) size=\(firmware.count) sha256=\(sha256Hex(firmware).prefix(16))…")
                 let onStage: (String) -> Void = { [weak self] text in
                     Task { @MainActor in
-                        self?.stage = text
-                        self?.appendLog("[OTA] \(text)")
+                        guard let self else { return }
+                        if self.stage != text { self.stage = text }
+                        self.appendLog("[OTA] \(text)")
                     }
                 }
                 let onProgress: (Int, Int, Int) -> Void = { [weak self] percent, index, total in
                     Task { @MainActor in
                         guard let self else { return }
-                        self.progress = Double(percent) / 100
+                        let nextProgress = Double(percent) / 100
+                        if self.progress != nextProgress { self.progress = nextProgress }
                         self.updateOTAETA(packetIndex: index, packetCount: total, percent: percent)
                     }
                 }
                 switch kind {
-                case .tftStock, .mz3TftEgg, .customTFT:
+                case .tftStock, .mz3TftEgg, .mzMixPowerPanel, .customTFT:
                     try await client.writeTFT(firmware: firmware, onStage: onStage, onProgress: onProgress)
                 default:
                     try await client.writeDIS(firmware: firmware, onStage: onStage, onProgress: onProgress)
                 }
                 mz3SpeedDisplay = nil
+                lightingLoaded = false
+                lighting = LightingProtocol.defaults
+                powerPeak = nil
                 progress = 1
                 stage = "写入完成"
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -801,6 +802,20 @@ final class AppModel: ObservableObject {
         lighting = lighting.with(state)
     }
 
+    func setLightingSecondColor(zone: Int, color: Color) {
+        var state = lighting.state(zone)
+        state.secondRed = channel(color, 0)
+        state.secondGreen = channel(color, 1)
+        state.secondBlue = channel(color, 2)
+        lighting = lighting.with(state)
+    }
+
+    func setLightingFrequency(zone: Int, frequency: Int) {
+        var state = lighting.state(zone)
+        state.strobeHz = frequency
+        lighting = lighting.with(state)
+    }
+
     func setPBreatheColor(_ color: Color) {
         pBreathe = (channel(color, 0), channel(color, 1), channel(color, 2))
     }
@@ -835,8 +850,9 @@ final class AppModel: ObservableObject {
     }
 
     func writePowerPeak() {
+        guard let settings = powerPeak?.settings else { return }
         runExtra("写入功率峰值设置") {
-            self.powerPeak = try await self.client.writePowerPeak(self.powerPeakSettings)
+            self.powerPeak = try await self.client.writePowerPeak(settings)
         }
     }
 
@@ -848,26 +864,45 @@ final class AppModel: ObservableObject {
         powerPeak?.settings ?? .default
     }
 
+    private func editPowerPeakSettings(_ update: (inout PowerPeak.Settings) -> Void) {
+        guard let snapshot = powerPeak else { return }
+        var settings = snapshot.settings
+        update(&settings)
+        powerPeak = PowerPeak.Snapshot(settings: settings, flags: snapshot.flags,
+                                       raw: snapshot.raw, peak: snapshot.peak,
+                                       percent: snapshot.percent, tick: snapshot.tick)
+    }
+
     func setPowerPeakEnabled(_ value: Bool) {
-        var s = powerPeakSettings; s.enabled = value
-        powerPeak = PowerPeak.Snapshot(settings: s, flags: powerPeak?.flags ?? 0,
-                                       raw: powerPeak?.raw ?? 0, peak: powerPeak?.peak ?? 0,
-                                       percent: powerPeak?.percent ?? 0, tick: powerPeak?.tick ?? 0)
+        editPowerPeakSettings { $0.enabled = value }
     }
 
     func setPowerPeakThreshold(_ value: Int) {
-        var s = powerPeakSettings; s.thresholdPercent = max(0, min(100, value))
-        powerPeak = PowerPeak.Snapshot(settings: s, flags: powerPeak?.flags ?? 0,
-                                       raw: powerPeak?.raw ?? 0, peak: powerPeak?.peak ?? 0,
-                                       percent: powerPeak?.percent ?? 0, tick: powerPeak?.tick ?? 0)
+        editPowerPeakSettings { $0.thresholdPercent = max(0, min(100, value)) }
     }
 
     func setPowerPeakColor(_ color: Color) {
-        var s = powerPeakSettings
-        s.red = channel(color, 0); s.green = channel(color, 1); s.blue = channel(color, 2)
-        powerPeak = PowerPeak.Snapshot(settings: s, flags: powerPeak?.flags ?? 0,
-                                       raw: powerPeak?.raw ?? 0, peak: powerPeak?.peak ?? 0,
-                                       percent: powerPeak?.percent ?? 0, tick: powerPeak?.tick ?? 0)
+        editPowerPeakSettings {
+            $0.red = channel(color, 0)
+            $0.green = channel(color, 1)
+            $0.blue = channel(color, 2)
+        }
+    }
+
+    func setPowerPeakMode(_ value: Int) {
+        editPowerPeakSettings { $0.mode = value }
+    }
+
+    func setPowerPeakSecondColor(_ color: Color) {
+        editPowerPeakSettings {
+            $0.secondRed = channel(color, 0)
+            $0.secondGreen = channel(color, 1)
+            $0.secondBlue = channel(color, 2)
+        }
+    }
+
+    func setPowerPeakFrequency(_ value: Int) {
+        editPowerPeakSettings { $0.strobeHz = value }
     }
 
     private func channel(_ color: Color, _ index: Int) -> Int {
@@ -932,16 +967,65 @@ final class AppModel: ObservableObject {
 
     // MARK: - 日志
 
-    func appendLog(_ text: String) {
+    private static let logLineLimit = 400
+    private static let logTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
-        logLines.append("[\(formatter.string(from: Date()))] \(text)")
-        if logLines.count > 400 {
-            logLines.removeFirst(logLines.count - 400)
+        return formatter
+    }()
+    private var pendingLogs: [String] = []
+    private var logFlushTask: Task<Void, Never>?
+
+    func appendLog(_ text: String) {
+        pendingLogs.append("[\(Self.logTimeFormatter.string(from: Date()))] \(text)")
+        flushLogs()
+    }
+
+    private func appendBLELog(_ text: String) {
+        guard text.hasPrefix("RX ") || text.hasPrefix("TX ") else {
+            appendLog(text)
+            return
+        }
+        // Raw frames can arrive in bursts. Batch those publications while keeping
+        // connection, authentication and operation results visible immediately.
+        pendingLogs.append("[\(Self.logTimeFormatter.string(from: Date()))] \(text)")
+        if pendingLogs.count >= Self.logLineLimit {
+            flushLogs()
+            return
+        }
+        guard logFlushTask == nil else { return }
+        logFlushTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 500_000_000)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.logFlushTask = nil
+            self.flushLogs()
         }
     }
 
-    func clearLog() { logLines.removeAll() }
+    private func flushLogs() {
+        logFlushTask?.cancel()
+        logFlushTask = nil
+        guard !pendingLogs.isEmpty else { return }
+        let retained = (logLines + pendingLogs).suffix(Self.logLineLimit)
+        pendingLogs.removeAll(keepingCapacity: true)
+        logLines = Array(retained)
+    }
+
+    func logTextForCopy() -> String {
+        flushLogs()
+        return logLines.joined(separator: "\n")
+    }
+
+    func clearLog() {
+        logFlushTask?.cancel()
+        logFlushTask = nil
+        pendingLogs.removeAll(keepingCapacity: true)
+        if !logLines.isEmpty { logLines.removeAll() }
+    }
 }
 
 // MARK: - 写入类型
@@ -953,6 +1037,8 @@ enum WriteKind {
     case disVoltageUnlock
     case disRescue
     case lightingFirmware
+    case lightingFirmwareV12
+    case mzMixPowerPanel
     case mz3SpeedToggleFirmware
     case mz3TftEgg
     case tftStock
@@ -967,6 +1053,8 @@ enum WriteKind {
         case .disVoltageUnlock: return "DIS 显示解锁 + 时间电压"
         case .disRescue: return "DIS F2Z 救砖"
         case .lightingFirmware: return "灯效固件 v7"
+        case .lightingFirmwareV12: return "灯效固件 v12"
+        case .mzMixPowerPanel: return "TFT 功率面板 v17"
         case .mz3SpeedToggleFirmware: return "MZ3 可控速度显示 DIS"
         case .mz3TftEgg: return "MZ3 TFT 彩蛋版"
         case .tftStock: return "TFT 原厂"
@@ -1015,6 +1103,14 @@ enum WriteKind {
                 title: asset.label,
                 message: "\(asset.fileName)\nsize \(asset.size)\n\n仅适用于 MZMIX2024 的 DIS v601。写入后 DIS 才支持 F2/F3 的灯光设置命令。"
             )
+        case .lightingFirmwareV12:
+            let asset = FirmwareCatalog.lightingFirmwareV12
+            return Description(title: asset.label,
+                               message: "\(asset.fileName)\n\n仅适用于 MZMIX2024（0WDA）的 DIS v601，包含上游 v12 灯效和表显修复。iOS 实车刷写待验证。")
+        case .mzMixPowerPanel:
+            let asset = FirmwareCatalog.mzMixPowerPanel
+            return Description(title: asset.label,
+                               message: "\(asset.fileName)\n\n请确认车辆为 MZMIX2024（0WDA），TFT 型号为 Z019CYX25E8C8297，原厂固件为 v341。面板显示电压、电流和功率，实车通信及测量精度待验证。")
         case .disRescue:
             let asset = FirmwareCatalog.rescue(for: profile) ?? FirmwareCatalog.f2zRescue
             return Description(
@@ -1063,6 +1159,10 @@ enum WriteKind {
             return try FirmwareCatalog.load(FirmwareCatalog.mz3TftEgg)
         case .lightingFirmware:
             return try FirmwareCatalog.load(FirmwareCatalog.lightingFirmware)
+        case .lightingFirmwareV12:
+            return try FirmwareCatalog.load(FirmwareCatalog.lightingFirmwareV12)
+        case .mzMixPowerPanel:
+            return try FirmwareCatalog.load(FirmwareCatalog.mzMixPowerPanel)
         case .disRescue:
             guard let asset = FirmwareCatalog.rescue(for: profile) else {
                 throw BLEError.message("当前型号没有救砖固件")

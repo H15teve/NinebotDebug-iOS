@@ -9,7 +9,8 @@ enum LightingProtocol {
     static let ackCommand = 0x71
     static let index = 0xF1
     static let marker = 0xA5
-    static let version = 2
+    static let legacyVersion = 2
+    static let version = 4
 
     static let parking = 0
     static let running = 1
@@ -17,6 +18,11 @@ enum LightingProtocol {
     static let solid = 0
     static let strobe = 1
     static let breathing = 2
+    static let alternating = 3
+    static let rainbow = 4
+    static let minStrobeHz = 1
+    static let maxStrobeHz = 10
+    static let defaultStrobeHz = 4
 
     struct State: Equatable {
         var zone: Int
@@ -24,67 +30,133 @@ enum LightingProtocol {
         var red: Int
         var green: Int
         var blue: Int
+        var secondRed = 0
+        var secondGreen = 215
+        var secondBlue = 255
+        var strobeHz = LightingProtocol.defaultStrobeHz
 
         var color: Color { Color(red: Double(red)/255, green: Double(green)/255, blue: Double(blue)/255) }
+        var secondColor: Color {
+            Color(red: Double(secondRed)/255, green: Double(secondGreen)/255, blue: Double(secondBlue)/255)
+        }
     }
 
     struct Settings {
         var parking: State
         var running: State
+        var protocolVersion = LightingProtocol.legacyVersion
 
         func state(_ zone: Int) -> State { zone == LightingProtocol.parking ? parking : running }
         func with(_ replacement: State) -> Settings {
             replacement.zone == LightingProtocol.parking
-                ? Settings(parking: replacement, running: running)
-                : Settings(parking: parking, running: replacement)
+                ? Settings(parking: replacement, running: running, protocolVersion: protocolVersion)
+                : Settings(parking: parking, running: replacement, protocolVersion: protocolVersion)
         }
     }
 
     static func defaultState(_ zone: Int) -> State {
         zone == parking
             ? State(zone: zone, mode: breathing, red: 255, green: 105, blue: 180)
-            : State(zone: zone, mode: solid, red: 135, green: 206, blue: 250)
+            : State(zone: zone, mode: solid, red: 135, green: 206, blue: 250,
+                    secondRed: 255, secondGreen: 79, secondBlue: 216)
     }
 
     static var defaults: Settings {
         Settings(parking: defaultState(parking), running: defaultState(running))
     }
 
-    static func setRequest(_ settings: Settings) -> Data {
-        let p = settings.parking
-        let r = settings.running
-        return frame([
-            UInt8(version),
-            UInt8(p.mode), UInt8(p.red), UInt8(p.green), UInt8(p.blue),
-            UInt8(r.mode), UInt8(r.red), UInt8(r.green), UInt8(r.blue),
-            UInt8(marker),
-        ])
+    static func setRequest(_ settings: Settings) throws -> Data {
+        let modern = settings.protocolVersion == version
+        guard modern || settings.protocolVersion == legacyVersion,
+              settings.parking.zone == parking, settings.running.zone == running else {
+            throw BLEError.message("灯效设置或协议版本无效")
+        }
+        let parking = try encode(settings.parking, modern: modern)
+        let running = try encode(settings.running, modern: modern)
+        return frame([UInt8(settings.protocolVersion)] + parking + running + [UInt8(marker)])
     }
 
     static func readRequest() -> Data { frame([]) }
-    static func resetRequest() -> Data { frame([UInt8](repeating: 0, count: 10)) }
+    static func resetRequest(protocolVersion: Int = legacyVersion) -> Data {
+        frame([UInt8](repeating: 0, count: protocolVersion == version ? 16 : 10))
+    }
 
-    static func isReply(_ value: Data) -> Bool {
-        value.count == 17
-            && value.u8(0) == 0x5A && value.u8(1) == 0xA5
-            && value.u8(2) == 10
-            && value.u8(3) == boardId && value.u8(4) == btId
-            && value.u8(5) == ackCommand && value.u8(6) == index
-            && value.u8(7) == version
-            && value.u8(8) <= breathing && value.u8(12) <= breathing
-            && value.u8(16) == marker
+    static func isReply(_ value: Data, protocolVersion: Int? = nil) -> Bool {
+        guard value.count >= 8, value.count == value.u8(2) + 7,
+              value.u8(0) == 0x5A, value.u8(1) == 0xA5,
+              value.u8(3) == boardId, value.u8(4) == btId,
+              value.u8(5) == ackCommand, value.u8(6) == index,
+              value.u8(value.count - 1) == marker else { return false }
+        let replyVersion = value.u8(7)
+        guard protocolVersion == nil || protocolVersion == replyVersion else { return false }
+        switch replyVersion {
+        case legacyVersion:
+            return value.count == 17 && value.u8(8) <= breathing && value.u8(12) <= breathing
+        case version:
+            return value.count == 23 && isPackedModeValid(value.u8(8)) && isPackedModeValid(value.u8(15))
+        default:
+            return false
+        }
     }
 
     static func settings(from value: Data) throws -> Settings {
         guard isReply(value) else { throw BLEError.message("灯效应答格式或版本无效") }
+        let replyVersion = value.u8(7)
+        let modern = replyVersion == version
         return Settings(
-            parking: State(zone: parking, mode: value.u8(8), red: value.u8(9), green: value.u8(10), blue: value.u8(11)),
-            running: State(zone: running, mode: value.u8(12), red: value.u8(13), green: value.u8(14), blue: value.u8(15))
+            parking: decode(value, zone: parking, offset: 8, modern: modern),
+            running: decode(value, zone: running, offset: modern ? 15 : 12, modern: modern),
+            protocolVersion: replyVersion
         )
     }
 
     static func zoneName(_ zone: Int) -> String { zone == parking ? "P 档灯" : "行车灯" }
-    static func modeName(_ mode: Int) -> String { ["单色", "爆闪", "呼吸"][max(0, min(2, mode))] }
+    static func modeName(_ mode: Int) -> String {
+        ["单色", "爆闪", "呼吸", "双色交替", "彩虹"][max(solid, min(rainbow, mode))]
+    }
+    static func packMode(_ mode: Int, _ strobeHz: Int) throws -> Int {
+        guard (solid...rainbow).contains(mode), (minStrobeHz...maxStrobeHz).contains(strobeHz) else {
+            throw BLEError.message("灯效模式或爆闪频率无效")
+        }
+        return mode | ((strobeHz - minStrobeHz) << 3)
+    }
+
+    static func unpackMode(_ packed: Int) -> Int { packed & 7 }
+    static func unpackStrobeHz(_ packed: Int) -> Int { ((packed >> 3) & 15) + minStrobeHz }
+    static func isPackedModeValid(_ packed: Int) -> Bool {
+        packed & 0x80 == 0 && unpackMode(packed) <= rainbow && unpackStrobeHz(packed) <= maxStrobeHz
+    }
+
+    private static func encode(_ state: State, modern: Bool) throws -> [UInt8] {
+        var mode = state.mode
+        var channels = [state.red, state.green, state.blue]
+        if modern {
+            mode = try packMode(mode, state.strobeHz)
+            channels += [state.secondRed, state.secondGreen, state.secondBlue]
+        } else if !(solid...breathing).contains(mode) {
+            throw BLEError.message("当前灯效固件不支持该模式")
+        }
+        guard channels.allSatisfy({ (0...255).contains($0) }) else {
+            throw BLEError.message("颜色须为 0 到 255")
+        }
+        return [UInt8(mode)] + channels.map(UInt8.init)
+    }
+
+    private static func decode(_ value: Data, zone: Int, offset: Int, modern: Bool) -> State {
+        var state = defaultState(zone)
+        let mode = value.u8(offset)
+        state.mode = modern ? unpackMode(mode) : mode
+        state.red = value.u8(offset + 1)
+        state.green = value.u8(offset + 2)
+        state.blue = value.u8(offset + 3)
+        if modern {
+            state.secondRed = value.u8(offset + 4)
+            state.secondGreen = value.u8(offset + 5)
+            state.secondBlue = value.u8(offset + 6)
+            state.strobeHz = unpackStrobeHz(mode)
+        }
+        return state
+    }
 
     static func frame(_ payload: [UInt8]) -> Data {
         Data([0x5A, 0xA5, UInt8(payload.count & 0xFF), UInt8(btId), UInt8(boardId), UInt8(command), UInt8(index)] + payload)
@@ -174,6 +246,8 @@ enum PowerDiagnostic {
 /// 对应上游 PowerPeakProtocol：F5 上电以来的正向原始峰值 + 独立行车灯规则。
 enum PowerPeak {
     static let index = 0xF5
+    static let legacyVersion = 1
+    static let version = 3
     static let rawValid = 1, peakValid = 2, thresholdMet = 4, sampled = 8
 
     struct Settings {
@@ -182,8 +256,17 @@ enum PowerPeak {
         var red: Int
         var green: Int
         var blue: Int
+        var mode = LightingProtocol.strobe
+        var secondRed = 0
+        var secondGreen = 215
+        var secondBlue = 255
+        var strobeHz = LightingProtocol.defaultStrobeHz
+        var protocolVersion = PowerPeak.legacyVersion
 
         var color: Color { Color(red: Double(red)/255, green: Double(green)/255, blue: Double(blue)/255) }
+        var secondColor: Color {
+            Color(red: Double(secondRed)/255, green: Double(secondGreen)/255, blue: Double(secondBlue)/255)
+        }
         static let `default` = Settings(enabled: false, thresholdPercent: 50, red: 255, green: 105, blue: 180)
     }
 
@@ -195,6 +278,7 @@ enum PowerPeak {
         let percent: Int
         let tick: Int64
 
+        var protocolVersion: Int { settings.protocolVersion }
         var hasRaw: Bool { flags & PowerPeak.rawValid != 0 }
         var hasPeak: Bool { flags & PowerPeak.peakValid != 0 }
         var isSampled: Bool { flags & PowerPeak.sampled != 0 }
@@ -206,26 +290,50 @@ enum PowerPeak {
     static func clearPeakRequest() -> Data { frame([UInt8](repeating: 0, count: 8)) }
 
     static func setRequest(_ value: Settings) throws -> Data {
+        let modern = value.protocolVersion == version
+        guard modern || value.protocolVersion == legacyVersion else {
+            throw BLEError.message("功率峰值灯协议版本无效")
+        }
         guard (0...100).contains(value.thresholdPercent) else { throw BLEError.message("阈值须为 0 到 100") }
-        for channel in [value.red, value.green, value.blue] where !(0...255).contains(channel) {
+        let primary = [value.red, value.green, value.blue]
+        let secondary = modern ? [value.secondRed, value.secondGreen, value.secondBlue] : []
+        guard (primary + secondary).allSatisfy({ (0...255).contains($0) }) else {
             throw BLEError.message("颜色须为 0 到 255")
         }
-        return frame([1, value.enabled ? 1 : 0, UInt8(value.thresholdPercent),
-                      UInt8(value.red), UInt8(value.green), UInt8(value.blue), 0, 0xA5])
+        var payload = [UInt8(value.protocolVersion), value.enabled ? 1 : 0, UInt8(value.thresholdPercent)]
+        if modern { payload.append(UInt8(try LightingProtocol.packMode(value.mode, value.strobeHz))) }
+        payload += primary.map(UInt8.init)
+        payload += modern ? secondary.map(UInt8.init) : [0]
+        payload.append(0xA5)
+        return frame(payload)
     }
 
-    static func isReply(_ value: Data) -> Bool {
-        guard value.count == 24,
-              value.u8(0) == 0x5A, value.u8(1) == 0xA5, value.u8(2) == 17,
+    static func isReply(_ value: Data, protocolVersion: Int? = nil) -> Bool {
+        guard value.count >= 8, value.count == value.u8(2) + 7,
+              value.u8(0) == 0x5A, value.u8(1) == 0xA5,
               value.u8(3) == 1, value.u8(4) == 0x3E, value.u8(5) == 0x71, value.u8(6) == index,
-              value.u8(7) == 1, value.u8(8) <= 1, value.u8(9) <= 100,
-              value.u8(13) & ~15 == 0, value.u8(18) <= 100, value.u8(23) == 0xA5 else { return false }
-        let flags = value.u8(13)
-        let raw = signed16(value, 14)
-        let peak = unsigned16(value, 16)
-        let percent = value.u8(18)
+              value.u8(value.count - 1) == 0xA5 else { return false }
+        let replyVersion = value.u8(7)
+        guard protocolVersion == nil || protocolVersion == replyVersion else { return false }
+        let flagsOffset: Int
+        switch replyVersion {
+        case legacyVersion:
+            guard value.count == 24 else { return false }
+            flagsOffset = 13
+        case version:
+            guard value.count == 28, LightingProtocol.isPackedModeValid(value.u8(10)) else { return false }
+            flagsOffset = 17
+        default:
+            return false
+        }
+        let flags = value.u8(flagsOffset)
+        let raw = signed16(value, flagsOffset + 1)
+        let peak = unsigned16(value, flagsOffset + 3)
+        let percent = value.u8(flagsOffset + 5)
+        guard value.u8(8) <= 1, value.u8(9) <= 100, flags & ~15 == 0, percent <= 100 else { return false }
         if (flags & peakValid != 0) != (peak > 0) || peak > 32767 { return false }
-        if flags & sampled == 0 && (flags != 0 || raw != 0 || peak != 0 || percent != 0 || uint32(value, 19) != 0) {
+        if flags & sampled == 0 && (flags != 0 || raw != 0 || peak != 0 || percent != 0
+                                    || uint32(value, flagsOffset + 6) != 0) {
             return false
         }
         if flags & rawValid == 0 && raw != 0 { return false }
@@ -239,11 +347,24 @@ enum PowerPeak {
 
     static func snapshot(from value: Data) throws -> Snapshot {
         guard isReply(value) else { throw BLEError.message("F5 功率峰值回执格式无效") }
-        let settings = Settings(enabled: value.u8(8) == 1, thresholdPercent: value.u8(9),
-                                red: value.u8(10), green: value.u8(11), blue: value.u8(12))
-        return Snapshot(settings: settings, flags: value.u8(13),
-                        raw: signed16(value, 14), peak: unsigned16(value, 16),
-                        percent: value.u8(18), tick: Int64(uint32(value, 19)))
+        let replyVersion = value.u8(7)
+        let modern = replyVersion == version
+        let rgbOffset = modern ? 11 : 10
+        let flagsOffset = modern ? 17 : 13
+        var settings = Settings(enabled: value.u8(8) == 1, thresholdPercent: value.u8(9),
+                                red: value.u8(rgbOffset), green: value.u8(rgbOffset + 1), blue: value.u8(rgbOffset + 2),
+                                protocolVersion: replyVersion)
+        if modern {
+            let packed = value.u8(10)
+            settings.mode = LightingProtocol.unpackMode(packed)
+            settings.secondRed = value.u8(14)
+            settings.secondGreen = value.u8(15)
+            settings.secondBlue = value.u8(16)
+            settings.strobeHz = LightingProtocol.unpackStrobeHz(packed)
+        }
+        return Snapshot(settings: settings, flags: value.u8(flagsOffset),
+                        raw: signed16(value, flagsOffset + 1), peak: unsigned16(value, flagsOffset + 3),
+                        percent: value.u8(flagsOffset + 5), tick: uint32(value, flagsOffset + 6))
     }
 
     private static func frame(_ payload: [UInt8]) -> Data {

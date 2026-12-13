@@ -304,16 +304,7 @@ struct RootView: View {
     }
 
     private var firmwareRows: [FirmwareAsset] {
-        [
-            FirmwareCatalog.stock(for: model.profile),
-            FirmwareCatalog.speed(for: model.profile),
-            FirmwareCatalog.voltage(for: model.profile, stock: true),
-            FirmwareCatalog.voltage(for: model.profile, stock: false),
-            FirmwareCatalog.rescue(for: model.profile),
-            FirmwareCatalog.tft(for: model.profile),
-            model.profile == .mz3_30 ? FirmwareCatalog.mz3SpeedToggle : nil,
-            model.profile == .mz3_30 ? FirmwareCatalog.mz3TftEgg : nil,
-        ].compactMap { $0 }
+        FirmwareCatalog.assets(for: model.profile)
     }
 
     private func checkPresentation(_ asset: FirmwareAsset) -> (icon: String, label: String, color: Color) {
@@ -388,6 +379,13 @@ struct RootView: View {
                 .disabled(!canWrite)
 
                 if model.profile == .mzmix2024 {
+                    Button {
+                        model.requestWrite(.lightingFirmwareV12)
+                    } label: {
+                        writeLabel("写入灯效固件 v12", "DIS v601 · 新增双色交替和彩虹", symbol: "lightbulb.led")
+                    }
+                    .disabled(!canWrite)
+
                     Button {
                         model.requestWrite(.lightingFirmware)
                     } label: {
@@ -522,6 +520,15 @@ struct RootView: View {
                     writeLabel(model.profile == .f2z110 ? "写入临时 TFT 固件" : "恢复 TFT 原厂",
                                tftFirmwareSubtitle,
                                symbol: "rectangle.on.rectangle")
+                }
+                .disabled(!canWrite)
+            }
+
+            if model.profile == .mzmix2024 {
+                Button {
+                    model.requestWrite(.mzMixPowerPanel)
+                } label: {
+                    writeLabel("写入 TFT 功率面板 v17", "原厂 TFT v341 · 电压、电流和功率", symbol: "gauge.with.dots.needle.33percent")
                 }
                 .disabled(!canWrite)
             }
@@ -696,7 +703,7 @@ struct RootView: View {
             Text("灯光 · 油门爆闪")
         } footer: {
             Text(model.authenticated
-                 ? "需要先刷「灯效固件 v7」。松开点与全油门点必须不同才能启用；写入后请断电重启仪表。"
+                 ? "需要先刷 MZMIX2024 灯效固件。松开点与全油门点必须不同才能启用。写入后请断电重启仪表。"
                  : "连接并认证后才能读取或写入油门设置。")
         }
     }
@@ -709,6 +716,7 @@ struct RootView: View {
                 HStack(spacing: 18) {
                     Button("读取") { model.readLighting() }
                     Button("写入") { model.writeLighting() }
+                        .disabled(!model.lightingLoaded)
                     Button("默认") { model.resetLighting() }
                     Spacer()
                 }
@@ -742,28 +750,11 @@ struct RootView: View {
             }
 
             DisclosureGroup("功率峰值灯") {
-                Toggle("启用", isOn: Binding(
-                    get: { model.powerPeakSettings.enabled },
-                    set: { model.setPowerPeakEnabled($0) }
-                ))
-                HStack {
-                    Text("阈值")
-                    Slider(value: Binding(
-                        get: { Double(model.powerPeakSettings.thresholdPercent) },
-                        set: { model.setPowerPeakThreshold(Int($0.rounded())) }
-                    ), in: 0...100, step: 1)
-                    Text("\(model.powerPeakSettings.thresholdPercent)%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 38, alignment: .trailing)
-                }
-                ColorPicker("颜色", selection: Binding(
-                    get: { model.powerPeakSettings.color },
-                    set: { model.setPowerPeakColor($0) }
-                ), supportsOpacity: false)
+                powerPeakEditor
                 HStack(spacing: 18) {
                     Button("读取") { model.readPowerPeak() }
                     Button("写入") { model.writePowerPeak() }
+                        .disabled(model.powerPeak == nil)
                     Button("清峰值") { model.clearPowerPeak() }
                     Spacer()
                 }
@@ -784,24 +775,103 @@ struct RootView: View {
         }
     }
 
+    private var powerPeakEditor: some View {
+        let settings = model.powerPeakSettings
+        let supportsModes = settings.protocolVersion == PowerPeak.version
+        return Group {
+            Toggle("启用", isOn: Binding(
+                get: { settings.enabled },
+                set: { model.setPowerPeakEnabled($0) }
+            ))
+            HStack {
+                Text("阈值")
+                Slider(value: Binding(
+                    get: { Double(settings.thresholdPercent) },
+                    set: { model.setPowerPeakThreshold(Int($0.rounded())) }
+                ), in: 0...100, step: 1)
+                Text("\(settings.thresholdPercent)%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 38, alignment: .trailing)
+            }
+            if supportsModes {
+                advancedLightingMode("灯效", selection: Binding(
+                    get: { settings.mode },
+                    set: { model.setPowerPeakMode($0) }
+                ))
+            }
+            if !supportsModes || settings.mode != LightingProtocol.rainbow {
+                ColorPicker("颜色", selection: Binding(
+                    get: { settings.color },
+                    set: { model.setPowerPeakColor($0) }
+                ), supportsOpacity: false)
+            }
+            if supportsModes && settings.mode == LightingProtocol.alternating {
+                ColorPicker("第二组颜色", selection: Binding(
+                    get: { settings.secondColor },
+                    set: { model.setPowerPeakSecondColor($0) }
+                ), supportsOpacity: false)
+            }
+            if supportsModes && settings.mode == LightingProtocol.strobe {
+                frequencyStepper(settings.strobeHz, set: model.setPowerPeakFrequency)
+            }
+        }
+        .disabled(!canUseVehicleControls || model.powerPeak == nil)
+    }
+
     private func zoneEditor(zone: Int, title: String) -> some View {
         let state = model.lighting.state(zone)
+        let supportsModes = model.lighting.protocolVersion == LightingProtocol.version
+        let mode = Binding(
+            get: { state.mode },
+            set: { model.setLightingMode(zone: zone, mode: $0) }
+        )
         return VStack(alignment: .leading, spacing: 6) {
-            Picker(title, selection: Binding(
-                get: { state.mode },
-                set: { model.setLightingMode(zone: zone, mode: $0) }
-            )) {
-                Text("单色").tag(0)
-                Text("爆闪").tag(1)
-                Text("呼吸").tag(2)
+            if supportsModes {
+                advancedLightingMode(title, selection: mode)
+            } else {
+                Picker(title, selection: mode) {
+                    Text("单色").tag(LightingProtocol.solid)
+                    Text("爆闪").tag(LightingProtocol.strobe)
+                    Text("呼吸").tag(LightingProtocol.breathing)
+                }
+                .pickerStyle(.segmented)
             }
-            .pickerStyle(.segmented)
-            ColorPicker("颜色", selection: Binding(
-                get: { state.color },
-                set: { model.setLightingColor(zone: zone, color: $0) }
-            ), supportsOpacity: false)
+            if !supportsModes || state.mode != LightingProtocol.rainbow {
+                ColorPicker("颜色", selection: Binding(
+                    get: { state.color },
+                    set: { model.setLightingColor(zone: zone, color: $0) }
+                ), supportsOpacity: false)
+            }
+            if supportsModes && state.mode == LightingProtocol.alternating {
+                ColorPicker("第二组颜色", selection: Binding(
+                    get: { state.secondColor },
+                    set: { model.setLightingSecondColor(zone: zone, color: $0) }
+                ), supportsOpacity: false)
+            }
+            if supportsModes && state.mode == LightingProtocol.strobe {
+                frequencyStepper(state.strobeHz) { model.setLightingFrequency(zone: zone, frequency: $0) }
+            }
         }
+        .disabled(!canUseVehicleControls || !model.lightingLoaded)
         .padding(.vertical, 2)
+    }
+
+    private func advancedLightingMode(_ title: String, selection: Binding<Int>) -> some View {
+        Picker(title, selection: selection) {
+            Text("单色").tag(LightingProtocol.solid)
+            Text("爆闪").tag(LightingProtocol.strobe)
+            Text("呼吸").tag(LightingProtocol.breathing)
+            Text("双色交替").tag(LightingProtocol.alternating)
+            Text("彩虹").tag(LightingProtocol.rainbow)
+        }
+        .pickerStyle(.menu)
+    }
+
+    private func frequencyStepper(_ frequency: Int, set: @escaping (Int) -> Void) -> some View {
+        Stepper("爆闪频率 \(frequency) Hz",
+                value: Binding(get: { frequency }, set: set),
+                in: LightingProtocol.minStrobeHz...LightingProtocol.maxStrobeHz)
     }
 
     private var mz3Section: some View {

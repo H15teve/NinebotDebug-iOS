@@ -21,7 +21,7 @@ struct LogView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
-                        UIPasteboard.general.string = model.logLines.joined(separator: "\n")
+                        UIPasteboard.general.string = model.logTextForCopy()
                     } label: {
                         Label("复制全部", systemImage: "doc.on.doc")
                     }

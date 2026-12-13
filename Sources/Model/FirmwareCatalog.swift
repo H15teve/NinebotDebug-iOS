@@ -139,6 +139,20 @@ enum FirmwareCatalog {
         size: 392_968, label: "灯效固件 v7（DIS v601）", thirdParty: false
     )
 
+    static let lightingFirmwareV12 = FirmwareAsset(
+        fileName: "DIS_v601_v4_Lighting_BLE_v12_DisplayFix_blueEncrypt.bin",
+        sha256: "7478532c51c43a8bd57964f1f51de03bf58fbbbdc72ef06936a63b15ad061f46",
+        plainSha256: "bcf17f01b4c358dc43338be73cfe547eed39fd848e0c647c249814d8b67435a0",
+        size: 392_968, label: "灯效固件 v12（DIS v601）", thirdParty: false
+    )
+
+    static let mzMixPowerPanel = FirmwareAsset(
+        fileName: "TFT_Z019CYX25E8C8297_v341_power_panel_v17_blueEncrypt.bin",
+        sha256: "5d0d1864988425474c3e712601915f7e7b07e0c43cdfce8267c58a31862a8310",
+        plainSha256: "acd6cd037105637813da265bb7758cce4a4d38ca035280ce882a6b2faab1a3c3",
+        size: 1_796_400, label: "TFT 功率面板 v17（基于 v341）", thirdParty: false
+    )
+
     // MARK: 其它车型
 
     static let mz3Original = FirmwareAsset(
@@ -331,6 +345,23 @@ enum FirmwareCatalog {
     /// 给那些被原厂 MZ2024 DIS 引导层拒绝 raw F2ZVCU 的车用。
     static func rescue(for profile: FirmwareProfile) -> FirmwareAsset? {
         profile == .f2z110 ? f2zRescue : nil
+    }
+
+    static func assets(for profile: FirmwareProfile) -> [FirmwareAsset] {
+        var assets = [
+            stock(for: profile), speed(for: profile),
+            voltage(for: profile, stock: true), voltage(for: profile, stock: false),
+            rescue(for: profile), tft(for: profile),
+        ].compactMap { $0 }
+        switch profile {
+        case .mzmix2024:
+            assets += [lightingFirmware, lightingFirmwareV12, mzMixPowerPanel]
+        case .mz3_30:
+            assets += [mz3SpeedToggle, mz3TftEgg]
+        default:
+            break
+        }
+        return assets
     }
 
     // MARK: - 读取与校验

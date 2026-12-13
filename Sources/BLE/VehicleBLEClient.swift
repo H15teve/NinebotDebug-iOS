@@ -524,28 +524,34 @@ final class VehicleBLEClient: NSObject {
     // MARK: - 灯效与功率（F0/F1/F4/F5）
 
     func readLighting() async throws -> LightingProtocol.Settings {
-        let reply = try await performRequest(initial: false, timeout: 5,
-                                             predicate: { LightingProtocol.isReply($0) },
-                                             teardownOnTimeout: false) {
-            try self.sendEncryptedRequest(LightingProtocol.readRequest())
-        }
-        return try LightingProtocol.settings(from: reply)
+        let session = try await runOnQueue { try self.requireLightingSession() }
+        return try await exchangeLighting(LightingProtocol.readRequest(), in: session)
     }
 
     func writeLighting(_ settings: LightingProtocol.Settings) async throws -> LightingProtocol.Settings {
-        let reply = try await performRequest(initial: false, timeout: 5,
-                                             predicate: { LightingProtocol.isReply($0) },
-                                             teardownOnTimeout: false) {
-            try self.sendEncryptedRequest(LightingProtocol.setRequest(settings))
+        let session = try await runOnQueue { try self.requireLightingSession() }
+        let current = try await exchangeLighting(LightingProtocol.readRequest(), in: session)
+        guard current.protocolVersion == settings.protocolVersion else {
+            throw BLEError.message("灯效协议版本已改变，请重新读取灯效后再写入")
         }
-        return try LightingProtocol.settings(from: reply)
+        let request = try LightingProtocol.setRequest(settings)
+        return try await exchangeLighting(request, in: session, protocolVersion: current.protocolVersion)
     }
 
     func resetLighting() async throws -> LightingProtocol.Settings {
+        let session = try await runOnQueue { try self.requireLightingSession() }
+        let current = try await exchangeLighting(LightingProtocol.readRequest(), in: session)
+        let request = LightingProtocol.resetRequest(protocolVersion: current.protocolVersion)
+        return try await exchangeLighting(request, in: session, protocolVersion: current.protocolVersion)
+    }
+
+    private func exchangeLighting(
+        _ request: Data, in session: NinebotEncryption2, protocolVersion: Int? = nil
+    ) async throws -> LightingProtocol.Settings {
         let reply = try await performRequest(initial: false, timeout: 5,
-                                             predicate: { LightingProtocol.isReply($0) },
+                                             predicate: { LightingProtocol.isReply($0, protocolVersion: protocolVersion) },
                                              teardownOnTimeout: false) {
-            try self.sendEncryptedRequest(LightingProtocol.resetRequest())
+            try self.sendLightingRequest(request, in: session)
         }
         return try LightingProtocol.settings(from: reply)
     }
@@ -587,31 +593,50 @@ final class VehicleBLEClient: NSObject {
     }
 
     func readPowerPeak() async throws -> PowerPeak.Snapshot {
-        let reply = try await performRequest(initial: false, timeout: 5,
-                                             predicate: { PowerPeak.isReply($0) },
-                                             teardownOnTimeout: false) {
-            try self.sendEncryptedRequest(PowerPeak.readRequest())
-        }
-        return try PowerPeak.snapshot(from: reply)
+        let session = try await runOnQueue { try self.requireLightingSession() }
+        return try await exchangePowerPeak(PowerPeak.readRequest(), in: session)
     }
 
     func writePowerPeak(_ settings: PowerPeak.Settings) async throws -> PowerPeak.Snapshot {
+        let session = try await runOnQueue { try self.requireLightingSession() }
+        let current = try await exchangePowerPeak(PowerPeak.readRequest(), in: session)
+        guard current.protocolVersion == settings.protocolVersion else {
+            throw BLEError.message("功率峰值灯协议版本已改变，请重新读取设置后再写入")
+        }
         let request = try PowerPeak.setRequest(settings)
+        return try await exchangePowerPeak(request, in: session, protocolVersion: current.protocolVersion)
+    }
+
+    func clearPowerPeak() async throws -> PowerPeak.Snapshot {
+        let session = try await runOnQueue { try self.requireLightingSession() }
+        let current = try await exchangePowerPeak(PowerPeak.readRequest(), in: session)
+        return try await exchangePowerPeak(PowerPeak.clearPeakRequest(), in: session,
+                                           protocolVersion: current.protocolVersion)
+    }
+
+    private func exchangePowerPeak(
+        _ request: Data, in session: NinebotEncryption2, protocolVersion: Int? = nil
+    ) async throws -> PowerPeak.Snapshot {
         let reply = try await performRequest(initial: false, timeout: 5,
-                                             predicate: { PowerPeak.isReply($0) },
+                                             predicate: { PowerPeak.isReply($0, protocolVersion: protocolVersion) },
                                              teardownOnTimeout: false) {
-            try self.sendEncryptedRequest(request)
+            try self.sendLightingRequest(request, in: session)
         }
         return try PowerPeak.snapshot(from: reply)
     }
 
-    func clearPowerPeak() async throws -> PowerPeak.Snapshot {
-        let reply = try await performRequest(initial: false, timeout: 5,
-                                             predicate: { PowerPeak.isReply($0) },
-                                             teardownOnTimeout: false) {
-            try self.sendEncryptedRequest(PowerPeak.clearPeakRequest())
+    private func requireLightingSession() throws -> NinebotEncryption2 {
+        guard authenticated, !busy, let encryption else {
+            throw BLEError.message("请先完成车辆认证，并等待当前固件写入结束")
         }
-        return try PowerPeak.snapshot(from: reply)
+        return encryption
+    }
+
+    private func sendLightingRequest(_ request: Data, in session: NinebotEncryption2) throws {
+        guard try requireLightingSession() === session else {
+            throw BLEError.message("蓝牙会话已改变，请重新读取灯效设置")
+        }
+        try sendEncryptedRequest(request)
     }
 
     // MARK: - MZ3 速度显示
