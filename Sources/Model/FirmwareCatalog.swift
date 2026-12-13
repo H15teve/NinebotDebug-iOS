@@ -4,6 +4,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
     case mzmix2024 = "MZMIX2024"
     case untested = "未测试固件"
     case mz3_30 = "MZ3 30"
+    case fz3_110 = "Fz3 110"
     case fz330 = "FZ330"
     case cz90 = "Cz90"
     case mmax2 = "Mmax2 110P"
@@ -23,6 +24,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
         case .mzmix2024: return "原电压源 0xB1"
         case .untested: return "修正电压源 0x33"
         case .mz3_30: return "Mz3 30 v2.37.8412"
+        case .fz3_110: return "Fz3 110 DIS v14.1.11"
         case .fz330: return "FZ330 DIS 61358"
         case .cz90: return "Cz90 DIS v1323"
         case .mmax2: return "Mmax2 110P v6.4.1"
@@ -33,7 +35,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
     }
 
     var isThirdPartySpeed: Bool {
-        self == .mmax2 || self == .mzmix25 || self == .cz90
+        self == .mmax2 || self == .mzmix25 || self == .cz90 || self == .fz3_110
     }
 }
 
@@ -95,6 +97,22 @@ enum FirmwareCatalog {
         sha256: "eefcb3c7a4a13f295e041a79b0ff09ac0cc434e37a0f8db7102446c5ae1c74dc",
         plainSha256: "8a7cc4de8352f989c5a84067be8aa65d5ee87bb904350d085289289fac5c1ac0",
         size: 385_024, label: "DIS 显示解锁 + 时间电压 V2 (0x33)", thirdParty: false
+    )
+
+    // MARK: Fz3 110
+
+    static let fz3Stock = FirmwareAsset(
+        fileName: "FZ3_110_DIS_v14_1_11_stock.bin",
+        sha256: "6517df9504977b51fd071415f57978ce337fef766abdae7f0cdf4d25277c25d4",
+        plainSha256: "131f5cce21b0cf330973b3591dd7ba081b5251005dc14740da11cc26e959cf99",
+        size: 412_776, label: "Fz3 110 DIS v14.1.11 原厂", thirdParty: false
+    )
+
+    static let fz3Speed = FirmwareAsset(
+        fileName: "FZ3_110_DIS_v14_1_11_speed.bin",
+        sha256: "50e9ca9994b63bfc79838fe1b64b61970be5cf5f5dddf9264849f0616ccc720e",
+        plainSha256: "f23a2657d01507dff7bdd0f3660e49ecb2534f785e85df8791a1c0cf54cbcab6",
+        size: 412_776, label: "Fz3 110 DIS v14.1.11 显示解锁（第三方上传）", thirdParty: true
     )
 
     // MARK: FZ330（上游 2.8.0）
@@ -260,6 +278,7 @@ enum FirmwareCatalog {
         switch profile {
         case .mzmix2024, .untested: return disStock
         case .mz3_30: return mz3Original
+        case .fz3_110: return fz3Stock
         case .fz330: return fz330Stock
         case .cz90: return cz90Stock
         case .mmax2: return mmax2Stock
@@ -273,6 +292,7 @@ enum FirmwareCatalog {
         switch profile {
         case .mzmix2024, .untested: return disSpeed
         case .mz3_30: return mz3Speed
+        case .fz3_110: return fz3Speed
         case .fz330: return fz330Speed
         case .cz90: return cz90Speed
         case .mmax2: return mmax2Speed
@@ -294,14 +314,17 @@ enum FirmwareCatalog {
         switch profile {
         case .mzmix2024, .untested: return tftStock
         case .f2z110: return f2zTft
-        case .mz3_30, .fz330: return mz3StockTft
+        case .mz3_30, .fz3_110, .fz330: return mz3StockTft
         default: return nil
         }
     }
 
     static func tftLabel(for profile: FirmwareProfile) -> String? {
-        if profile == .fz330 { return "FZ330 原厂 TFT v2.5.15" }
-        return tft(for: profile)?.label
+        switch profile {
+        case .fz3_110: return "Fz3 110 原厂 TFT v607（v2.5.15）"
+        case .fz330: return "FZ330 原厂 TFT v2.5.15"
+        default: return tft(for: profile)?.label
+        }
     }
 
     /// 只有 F2z 有救砖包：用 MZ2024 引导头包住 F2Z v865 载荷，

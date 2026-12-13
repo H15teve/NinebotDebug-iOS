@@ -269,6 +269,7 @@ final class AppModel: ObservableObject {
         switch code {
         case "0WDA": target = .untested
         case "4LDA", "4LDB": target = .mz3_30
+        case "36DB": target = .fz3_110
         case "36DC": target = .fz330
         case "0MDA": target = .cz90
         case "2PDE": target = .mzmix25
@@ -477,6 +478,10 @@ final class AppModel: ObservableObject {
 
     private func validateSpecialFirmwareTarget(_ kind: WriteKind) -> Bool {
         let code = identity.map { String(VehicleModelCatalog.normalize($0.serial).prefix(4)) }
+        if code == "36DB", profile != .fz3_110, kind != .customDIS, kind != .customTFT {
+            alert = AlertState(title: "车辆型号不匹配", message: "已识别 Fz3 110，请选择该车型的固件方案。")
+            return false
+        }
         let requiredCodes: Set<String>
         switch kind {
         case .lightingFirmware:
@@ -486,6 +491,10 @@ final class AppModel: ObservableObject {
             guard profile.hasRescue else { return false }
             alert = AlertState(title: "救砖固件暂不可写入", message: "F2z 110 v865 救砖包仍需核对适用车辆的序列号前缀。")
             return false
+        case .disStock where profile == .fz3_110,
+             .disSpeed where profile == .fz3_110,
+             .tftStock where profile == .fz3_110:
+            requiredCodes = ["36DB"]
         case .disStock where profile == .cz90, .disSpeed where profile == .cz90:
             requiredCodes = ["0MDA"]
         case .disStock where profile == .f2z110max, .disSpeed where profile == .f2z110max:
@@ -979,10 +988,13 @@ enum WriteKind {
                                message: "\(asset.fileName)\nsize \(asset.size)\n\n将写入 DIS 板（0x01）。")
         case .disSpeed:
             let asset = FirmwareCatalog.speed(for: profile)
+            let effect = profile == .fz3_110
+                ? "仅解除仪表速度显示封顶。iOS 实车刷写待验证。"
+                : "只改写显示/限速相关数据，需自行承担合规与安全风险。"
             return Description(
                 title: asset.label,
                 message: "\(asset.fileName)\nsize \(asset.size)\n\(asset.thirdParty ? "⚠️ 第三方用户上传固件，请自行确认来源。\n" : "")"
-                    + "只改写显示/限速相关数据，需自行承担合规与安全风险。"
+                    + effect
             )
         case .disVoltageStock, .disVoltageUnlock:
             let stock = (self == .disVoltageStock)
@@ -1013,7 +1025,13 @@ enum WriteKind {
             guard let asset = FirmwareCatalog.tft(for: profile) else {
                 return Description(title: "TFT 原厂", message: "当前型号没有 TFT 内置固件。")
             }
-            let validation = profile == .fz330 ? "\n\n文件与 MZ3 30 原厂 v607 的 SHA-256 一致，FZ330 尚未实车刷写验证。" : ""
+            let validation: String
+            switch profile {
+            case .fz3_110, .fz330:
+                validation = "\n\n文件与 MZ3 30 原厂 v607 的 SHA-256 一致，\(profile.rawValue) 尚未实车刷写验证。"
+            default:
+                validation = ""
+            }
             return Description(title: FirmwareCatalog.tftLabel(for: profile) ?? asset.label,
                                message: "\(asset.fileName)\nsize \(asset.size)\n\n将写入 TFT 板（0x23），耗时较长，请保持仪表供电。\(validation)")
         case .customDIS:

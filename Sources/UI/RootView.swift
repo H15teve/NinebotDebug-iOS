@@ -346,10 +346,13 @@ struct RootView: View {
 
             ForEach(firmwareRows, id: \.fileName) { asset in
                 let check = checkPresentation(asset)
+                let label = asset.fileName == FirmwareCatalog.mz3StockTft.fileName
+                    ? FirmwareCatalog.tftLabel(for: model.profile) ?? asset.label
+                    : asset.label
                 HStack(spacing: 10) {
                     Image(systemName: check.icon)
                         .foregroundStyle(check.color)
-                    Text(asset.label).font(.subheadline)
+                    Text(label).font(.subheadline)
                     Spacer()
                     Text(check.label)
                         .font(.caption)
@@ -503,6 +506,13 @@ struct RootView: View {
 
     // MARK: - TFT
 
+    private var tftFirmwareSubtitle: String? {
+        switch model.profile {
+        case .fz3_110, .fz330: return FirmwareCatalog.tftLabel(for: model.profile)
+        default: return FirmwareCatalog.tft(for: model.profile)?.fileName
+        }
+    }
+
     private var tftSection: some View {
         Section {
             if model.profile.hasTFT {
@@ -510,8 +520,7 @@ struct RootView: View {
                     model.requestWrite(.tftStock)
                 } label: {
                     writeLabel(model.profile == .f2z110 ? "写入临时 TFT 固件" : "恢复 TFT 原厂",
-                               model.profile == .fz330 ? FirmwareCatalog.tftLabel(for: model.profile)
-                                   : FirmwareCatalog.tft(for: model.profile)?.fileName,
+                               tftFirmwareSubtitle,
                                symbol: "rectangle.on.rectangle")
                 }
                 .disabled(!canWrite)
