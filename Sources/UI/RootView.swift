@@ -23,6 +23,9 @@ struct RootView: View {
                 authSection
                 writeSection
                 tftSection
+                if model.profile == .mmax2 {
+                    mmax2TftReferenceSection
+                }
                 if model.profile == .mz3_30 {
                     mz3Section
                         .disabled(!model.canUseMz3Display)
@@ -563,6 +566,21 @@ struct RootView: View {
                 }
                 Text("写入前请确认固件适用于这块屏。写错可能导致仪表无法启动。")
             }
+        }
+    }
+
+    private var mmax2TftReferenceSection: some View {
+        Section {
+            Text("MMAX2 110P · TFT v2.5.17 · 原厂参考")
+            Text("MMAX2 110P · TFT v2.5.17 · 投屏小窗开关（默认开启）")
+            Link(
+                "在 GitHub 查看发布附件",
+                destination: URL(string: "https://github.com/huajiaoshu520/NinebotDebug-iOS/releases/tag/v2.8.5-build82")!
+            )
+        } header: {
+            Text("TFT 参考固件（仅浏览）")
+        } footer: {
+            Text("基于 M3 95C TFT。MMAX2 110P 实车兼容性待验证。")
         }
     }
 
