@@ -86,6 +86,10 @@ struct RootView: View {
                 firmwareImportTarget = nil
             }
         }
+        .sheet(item: $model.tftHotspotRecovery) { recovery in
+            TftManualHotspotView(hotspot: recovery.hotspot, failureMessage: recovery.failureMessage,
+                                 onContinue: recovery.onContinue, onUseBluetooth: recovery.onUseBluetooth)
+        }
         .fullScreenCover(isPresented: $model.showDisclaimer) {
             DisclaimerView(
                 onAccept: { model.acceptDisclaimer() },
@@ -351,20 +355,37 @@ struct RootView: View {
 
     private var writeSection: some View {
         Section {
-            Picker(selection: Binding(
-                get: { model.profile },
-                set: { model.profile = $0; model.persistProfile() }
-            )) {
+            Menu {
                 ForEach(FirmwareProfile.allCases) { profile in
-                    Text(profile.rawValue).tag(profile)
+                    Button {
+                        model.selectFirmwareProfile(profile)
+                    } label: {
+                        if profile == model.profile {
+                            Label(profile.rawValue, systemImage: "checkmark")
+                        } else {
+                            Text(profile.rawValue)
+                        }
+                    }
+                    .disabled(!model.canSelectFirmwareProfile(profile))
                 }
             } label: {
-                Label {
-                    Text("固件型号")
-                } icon: {
-                    IconTile(symbol: "shippingbox")
+                HStack {
+                    Label {
+                        Text("固件型号")
+                    } icon: {
+                        IconTile(symbol: "shippingbox")
+                    }
+                    Spacer()
+                    Text(model.profile.rawValue).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("固件型号")
+            .accessibilityValue(model.profile.rawValue)
+            .disabled(model.busy || model.extraBusy || model.throttleBusy)
 
             ForEach(firmwareRows, id: \.fileName) { asset in
                 let check = checkPresentation(asset)
@@ -403,7 +424,7 @@ struct RootView: View {
                     } label: {
                         writeLabel("恢复原厂固件", stock.fileName, symbol: "arrow.down.doc")
                     }
-                    .disabled(!canWrite || !model.canWriteSelectedManualProfile)
+                    .disabled(!canWriteBuiltIn)
                 }
 
                 Button {
@@ -413,7 +434,7 @@ struct RootView: View {
                                model.profile.isThirdPartySpeed ? "第三方上传固件" : "只改显示限速",
                                symbol: "speedometer")
                 }
-                .disabled(!canWrite || !model.canWriteSelectedManualProfile)
+                .disabled(!canWriteBuiltIn)
 
                 if model.profile == .mzmix2024 {
                     Button {
@@ -421,14 +442,14 @@ struct RootView: View {
                     } label: {
                         writeLabel("写入灯效固件 v12", "DIS v601 · 新增双色交替和彩虹", symbol: "lightbulb.led")
                     }
-                    .disabled(!canWrite)
+                    .disabled(!canWriteBuiltIn)
 
                     Button {
                         model.requestWrite(.lightingFirmware)
                     } label: {
                         writeLabel("写入灯效固件 v7", "DIS v601 专用，刷完才有灯光设置", symbol: "lightbulb.led")
                     }
-                    .disabled(!canWrite)
+                    .disabled(!canWriteBuiltIn)
                 }
 
                 if model.profile.hasRescue {
@@ -437,7 +458,7 @@ struct RootView: View {
                     } label: {
                         writeLabel("F2Z 救砖固件", "MZ2024 兼容层，仅限被引导层拒绝时", symbol: "bandage")
                     }
-                    .disabled(!canWrite)
+                    .disabled(!canWriteBuiltIn)
                 }
 
                 if model.profile.hasVoltageOptions {
@@ -448,7 +469,7 @@ struct RootView: View {
                                    FirmwareCatalog.voltage(for: model.profile, stock: true)?.fileName,
                                    symbol: "clock")
                     }
-                    .disabled(!canWrite)
+                    .disabled(!canWriteBuiltIn)
 
                     Button {
                         model.requestWrite(.disVoltageUnlock)
@@ -457,7 +478,7 @@ struct RootView: View {
                                    FirmwareCatalog.voltage(for: model.profile, stock: false)?.fileName,
                                    symbol: "clock.badge.checkmark")
                     }
-                    .disabled(!canWrite)
+                    .disabled(!canWriteBuiltIn)
                 }
 
                 if model.customDIS != nil {
@@ -500,9 +521,15 @@ struct RootView: View {
             stepHeader(3, "写入 · DIS 0x01", done: false, current: model.authenticated)
         } footer: {
             if model.authenticated {
-                Text(model.selfTestOK == true
-                     ? "内置固件按 SHA-256 校验。写入前请确认两次，过程中保持 App 在前台。"
-                     : "协议自检未通过，写入不可用（在「关于」里运行）。")
+                if !model.canWriteBuiltInFirmware {
+                    Text(model.matchingFirmwareProfiles.isEmpty
+                         ? "当前车辆没有已匹配的内置固件。仍可导入自定义文件。"
+                         : "当前方案与已认证车辆不匹配。请选择匹配方案。")
+                } else {
+                    Text(model.selfTestOK == true
+                         ? "写入前请确认两次，过程中保持 App 在前台。"
+                         : "协议自检未通过，写入不可用（在「关于」里运行）。")
+                }
             } else {
                 Text("可以先选择固件型号或本地文件，认证后才能写入。")
             }
@@ -535,6 +562,9 @@ struct RootView: View {
                         Text("正在读取 \(name) 文件…")
                     } else {
                         Text(firmware.map { "自定义 \(name)：\($0.name)" } ?? "选择自定义 \(name) 文件")
+                        if let label = firmware?.knownLabel {
+                            Text("已识别：\(label)").font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     if let error = firmwareImportError, error.target == target {
                         Text(error.message)
@@ -551,6 +581,10 @@ struct RootView: View {
 
     private var canWrite: Bool {
         canUseVehicleControls && readingFirmware == nil && model.selfTestOK == true
+    }
+
+    private var canWriteBuiltIn: Bool {
+        canWrite && model.canWriteBuiltInFirmware
     }
 
     private var canUseVehicleControls: Bool {
@@ -584,7 +618,7 @@ struct RootView: View {
                                tftFirmwareSubtitle,
                                symbol: "rectangle.on.rectangle")
                 }
-                .disabled(!canWrite || !model.canWriteSelectedManualProfile)
+                .disabled(!canWriteBuiltIn)
             }
 
             if model.profile == .mmax2 {
@@ -609,7 +643,7 @@ struct RootView: View {
                 } label: {
                     writeLabel("写入 TFT 功率面板 v17", "原厂 TFT v341 · 电压、电流和功率", symbol: "gauge.with.dots.needle.33percent")
                 }
-                .disabled(!canWrite)
+                .disabled(!canWriteBuiltIn)
             }
 
             firmwareImportButton(for: .tft)
@@ -1001,12 +1035,12 @@ struct RootView: View {
                 writeLabel("写入可控速度显示 DIS", FirmwareCatalog.mz3SpeedToggle.fileName,
                            symbol: "arrow.down.doc")
             }
-            .disabled(!canWrite)
+            .disabled(!canWriteBuiltIn)
 
             Button { model.requestWrite(.mz3TftEgg) } label: {
                 writeLabel("写入 TFT 彩蛋版 v607", FirmwareCatalog.mz3TftEgg.fileName, symbol: "sparkles")
             }
-            .disabled(!canWrite)
+            .disabled(!canWriteBuiltIn)
         } header: {
             Text("MZ3 速度显示")
         } footer: {
@@ -1149,15 +1183,16 @@ struct RootView: View {
                 readingFirmware = nil
             }
             do {
-                let data = try await Task.detached(priority: .userInitiated) {
-                    try FirmwareCatalog.loadExternal(url: url, requiresBlockAlignment: target == .dis)
+                let imported = try await Task.detached(priority: .userInitiated) {
+                    try FirmwareCatalog.loadExternal(url: url, isTFT: target == .tft)
                 }.value
-                let firmware = CustomFirmware(name: url.lastPathComponent, data: data)
+                let firmware = CustomFirmware(name: url.lastPathComponent, data: imported.data,
+                                              sha256: imported.sha256, knownLabel: imported.knownLabel)
                 switch target {
                 case .dis: model.customDIS = firmware
                 case .tft: model.customTFT = firmware
                 }
-                model.appendLog("[FW] 加载\(target.rawValue) \(firmware.name) (\(firmware.size) 字节)")
+                model.appendLog("[FW] 加载\(target.rawValue) \(firmware.name) (\(firmware.size) 字节) SHA-256 \(firmware.sha256)")
             } catch {
                 let message = "无法读取文件：\(error.localizedDescription)"
                 firmwareImportError = (target, message)

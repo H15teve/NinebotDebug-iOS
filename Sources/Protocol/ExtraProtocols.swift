@@ -52,6 +52,20 @@ enum LightingProtocol {
                 ? Settings(parking: replacement, running: running, protocolVersion: protocolVersion)
                 : Settings(parking: parking, running: replacement, protocolVersion: protocolVersion)
         }
+
+        func merging(_ edits: Settings, editedZones: Set<Int>) throws -> Settings {
+            guard protocolVersion == edits.protocolVersion else {
+                throw BLEError.message("灯效协议版本已改变，请重新读取灯效后再写入")
+            }
+            guard editedZones.isSubset(of: [LightingProtocol.parking, LightingProtocol.running]) else {
+                throw BLEError.message("灯效区域无效")
+            }
+            return Settings(
+                parking: editedZones.contains(LightingProtocol.parking) ? edits.parking : parking,
+                running: editedZones.contains(LightingProtocol.running) ? edits.running : running,
+                protocolVersion: protocolVersion
+            )
+        }
     }
 
     static func defaultState(_ zone: Int) -> State {

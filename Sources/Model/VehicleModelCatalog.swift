@@ -62,6 +62,21 @@ enum VehicleModelCatalog {
         find(serial)?.displayName
     }
 
+    static func firmwareProfiles(for serial: String?) -> [FirmwareProfile] {
+        switch normalize(serial).prefix(4) {
+        case "0WDA": return [.mzmix2024, .untested]
+        case "4LDA", "4LDB": return [.mz3_30]
+        case "36DB": return [.fz3_110]
+        case "36DC": return [.fz330]
+        case "0MDA": return [.cz90]
+        case "2PDD", "2PDE": return [.mzmix25]
+        case "2PDA": return [.mzmax2025, .mmax2]
+        case "1RDA", "1RDF": return [.mmax2]
+        case "0KDK": return [.f2z110max]
+        default: return []
+        }
+    }
+
     static func scanLabel(_ serial: String?) -> String? {
         guard let match = find(serial) else { return nil }
         return "\(match.displayName) (\(match.code))"

@@ -504,12 +504,38 @@ enum FirmwareCatalog {
         return nil
     }
 
-    static func loadExternal(url: URL, requiresBlockAlignment: Bool) throws -> Data {
+    static func loadExternal(url: URL, isTFT: Bool) throws -> (data: Data, sha256: String, knownLabel: String?) {
         let data = try Data(contentsOf: url)
         guard !data.isEmpty else { throw BLEError.message("固件文件为空") }
-        if requiresBlockAlignment, !data.count.isMultiple(of: 8) {
-            throw BLEError.message("固件大小必须是 8 的倍数（当前 \(data.count) 字节）")
+        let sha256 = sha256Hex(data)
+        return (data, sha256, try externalFirmwareLabel(sha256: sha256, isTFT: isTFT))
+    }
+
+    // Android v2.8.5 rejects these three retired boot-animation packages on TFT import.
+    private static let retiredTFTHashes: Set<String> = [
+        "118da1b5c89878569c3b4229da0189fb0aa76cfa2024732cd48f87e06ab3772b",
+        "307c516bbffe4619661948175d943a4b8e32e494b2f229700e60fc4a478266c9",
+        "f5c44dda8567b282472304ea97029e3a687de30df9f527a8e92e6b085e040389",
+    ]
+
+    static func externalFirmwareLabel(sha256: String, isTFT: Bool) throws -> String? {
+        if isTFT, retiredTFTHashes.contains(sha256) {
+            throw BLEError.message("该开机动画固件已被禁用")
         }
-        return data
+        let assets = isTFT ? knownTFTAssets : knownDISAssets
+        return assets.first { $0.sha256 == sha256 }?.label
+    }
+
+    private static let knownTFTAssets = [
+        tftStock, f2zTft, mz3StockTft.labeled("TFT 原厂 v607（v2.5.15，共用载荷）"),
+        mz3TftEgg, mzMixPowerPanel, mmax2TftReference, mmax2TftCardToggle,
+    ]
+
+    private static let knownDISAssets = [
+        mzmix25Stock.labeled("DIS 原厂 v3.1.5（MZ MIX 25 与 MZMAX2025 共用载荷）"),
+        lightingFirmware, lightingFirmwareV12, mz3SpeedToggle,
+    ] + FirmwareProfile.allCases.flatMap { profile in
+        [stock(for: profile), speed(for: profile), voltage(for: profile, stock: true),
+         voltage(for: profile, stock: false), rescue(for: profile)].compactMap { $0 }
     }
 }

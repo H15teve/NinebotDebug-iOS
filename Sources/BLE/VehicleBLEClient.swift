@@ -548,14 +548,19 @@ final class VehicleBLEClient: NSObject {
         return try await exchangeLighting(LightingProtocol.readRequest(), in: session)
     }
 
-    func writeLighting(_ settings: LightingProtocol.Settings) async throws -> LightingProtocol.Settings {
+    func writeLighting(
+        _ settings: LightingProtocol.Settings, editedZones: Set<Int>
+    ) async throws -> LightingProtocol.Settings {
         let session = try await runOnQueue { try self.requireLightingSession() }
         let current = try await exchangeLighting(LightingProtocol.readRequest(), in: session)
-        guard current.protocolVersion == settings.protocolVersion else {
-            throw BLEError.message("灯效协议版本已改变，请重新读取灯效后再写入")
+        guard !editedZones.isEmpty else { return current }
+        let merged = try current.merging(settings, editedZones: editedZones)
+        let request = try LightingProtocol.setRequest(merged)
+        let reply = try await exchangeLighting(request, in: session, protocolVersion: current.protocolVersion)
+        guard try LightingProtocol.setRequest(reply) == request else {
+            throw BLEError.message("灯效回执与写入设置不一致")
         }
-        let request = try LightingProtocol.setRequest(settings)
-        return try await exchangeLighting(request, in: session, protocolVersion: current.protocolVersion)
+        return reply
     }
 
     func resetLighting() async throws -> LightingProtocol.Settings {
@@ -570,37 +575,43 @@ final class VehicleBLEClient: NSObject {
     ) async throws -> LightingProtocol.Settings {
         let reply = try await performRequest(initial: false, timeout: 5,
                                              predicate: { LightingProtocol.isReply($0, protocolVersion: protocolVersion) },
-                                             teardownOnTimeout: false) {
+                                             teardownOnTimeout: false, reportTimeoutStatus: false) {
             try self.sendLightingRequest(request, in: session)
         }
         return try LightingProtocol.settings(from: reply)
     }
 
     func readPBreathe() async throws -> (Int, Int, Int) {
-        let reply = try await performRequest(initial: false, timeout: 5,
-                                             predicate: { PBreathe.isReply($0) },
-                                             teardownOnTimeout: false) {
-            try self.sendEncryptedRequest(PBreathe.readRequest())
-        }
-        return try PBreathe.color(from: reply)
+        try await exchangePBreathe(PBreathe.readRequest())
     }
 
     func writePBreathe(red: Int, green: Int, blue: Int) async throws -> (Int, Int, Int) {
-        let reply = try await performRequest(initial: false, timeout: 5,
-                                             predicate: { PBreathe.isReply($0) },
-                                             teardownOnTimeout: false) {
-            try self.sendEncryptedRequest(PBreathe.setRequest(red: red, green: green, blue: blue))
+        guard [red, green, blue].allSatisfy({ (0...255).contains($0) }) else {
+            throw BLEError.message("颜色须为 0 到 255")
         }
-        return try PBreathe.color(from: reply)
+        return try await exchangePBreathe(PBreathe.setRequest(red: red, green: green, blue: blue),
+                                          expected: (red, green, blue))
     }
 
     func resetPBreathe() async throws -> (Int, Int, Int) {
+        try await exchangePBreathe(PBreathe.resetRequest(),
+                                   expected: (PBreathe.defaultRed, PBreathe.defaultGreen, PBreathe.defaultBlue))
+    }
+
+    private func exchangePBreathe(
+        _ request: Data, expected: (Int, Int, Int)? = nil
+    ) async throws -> (Int, Int, Int) {
+        let session = try await runOnQueue { try self.requireLightingSession() }
         let reply = try await performRequest(initial: false, timeout: 5,
-                                             predicate: { PBreathe.isReply($0) },
-                                             teardownOnTimeout: false) {
-            try self.sendEncryptedRequest(PBreathe.resetRequest())
+                                             predicate: PBreathe.isReply,
+                                             teardownOnTimeout: false, reportTimeoutStatus: false) {
+            try self.sendLightingRequest(request, in: session)
         }
-        return try PBreathe.color(from: reply)
+        let color = try PBreathe.color(from: reply)
+        if let expected, color != expected {
+            throw BLEError.message("P 档呼吸灯回执与设置颜色不一致")
+        }
+        return color
     }
 
     func readPowerDiagnostic(polling: Bool = false) async throws -> PowerDiagnostic.Sample {
@@ -626,14 +637,22 @@ final class VehicleBLEClient: NSObject {
             throw BLEError.message("功率峰值灯协议版本已改变，请重新读取设置后再写入")
         }
         let request = try PowerPeak.setRequest(settings)
-        return try await exchangePowerPeak(request, in: session, protocolVersion: current.protocolVersion)
+        let reply = try await exchangePowerPeak(request, in: session, protocolVersion: current.protocolVersion)
+        guard try PowerPeak.setRequest(reply.settings) == request else {
+            throw BLEError.message("功率峰值灯回执与写入设置不一致")
+        }
+        return reply
     }
 
     func clearPowerPeak() async throws -> PowerPeak.Snapshot {
         let session = try await runOnQueue { try self.requireLightingSession() }
         let current = try await exchangePowerPeak(PowerPeak.readRequest(), in: session)
-        return try await exchangePowerPeak(PowerPeak.clearPeakRequest(), in: session,
-                                           protocolVersion: current.protocolVersion)
+        let reply = try await exchangePowerPeak(PowerPeak.clearPeakRequest(), in: session,
+                                               protocolVersion: current.protocolVersion)
+        guard reply.flags == 0, reply.raw == 0, reply.peak == 0, reply.tick == 0 else {
+            throw BLEError.message("峰值清除回执未确认清空学习状态")
+        }
+        return reply
     }
 
     private func exchangePowerPeak(
