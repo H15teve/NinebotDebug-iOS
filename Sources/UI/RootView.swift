@@ -506,7 +506,7 @@ struct RootView: View {
 
     private var tftFirmwareSubtitle: String? {
         switch model.profile {
-        case .fz3_110, .fz330: return FirmwareCatalog.tftLabel(for: model.profile)
+        case .fz3_110, .fz330, .mmax2: return FirmwareCatalog.tftLabel(for: model.profile)
         default: return FirmwareCatalog.tft(for: model.profile)?.fileName
         }
     }
@@ -521,7 +521,16 @@ struct RootView: View {
                                tftFirmwareSubtitle,
                                symbol: "rectangle.on.rectangle")
                 }
-                .disabled(!canWrite)
+                .disabled(!canWrite || (model.profile == .mmax2 && !model.canUseMmax2Tft))
+            }
+
+            if model.profile == .mmax2 {
+                Button {
+                    model.requestWrite(.mmax2TftCardToggle)
+                } label: {
+                    writeLabel("写入 TFT 小窗开关版 v2.5.17", "投屏小窗默认开启", symbol: "pip")
+                }
+                .disabled(!canWrite || !model.canUseMmax2Tft)
             }
 
             if model.profile == .mzmix2024 {
@@ -558,6 +567,8 @@ struct RootView: View {
             VStack(alignment: .leading, spacing: 4) {
                 if model.profile == .f2z110max {
                     Text("F2z 110 Max 的内置固件只有 DIS v2401。可选择自定义 TFT 文件。")
+                } else if model.profile == .mmax2 && model.authenticated && !model.canUseMmax2Tft {
+                    Text("这两项 TFT 写入须认证序列号以 1RDA 开头的 MMAX2 110P。")
                 } else if !model.profile.hasTFT {
                     Text("\(model.profile.rawValue) 无内置 TFT 固件，可选择自定义 TFT 文件。")
                 }

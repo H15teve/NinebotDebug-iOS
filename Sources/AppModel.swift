@@ -472,8 +472,24 @@ final class AppModel: ObservableObject {
         )
     }
 
+    private var connectedModelCode: String? {
+        identity.map { String(VehicleModelCatalog.normalize($0.serial).prefix(4)) }
+    }
+
+    var canUseMmax2Tft: Bool {
+        connected && authenticated && connectedDeviceID != nil
+            && profile == .mmax2 && connectedModelCode == "1RDA"
+    }
+
     private func validateSpecialFirmwareTarget(_ kind: WriteKind) -> Bool {
-        let code = identity.map { String(VehicleModelCatalog.normalize($0.serial).prefix(4)) }
+        if kind == .mmax2TftCardToggle || (kind == .tftStock && profile == .mmax2) {
+            guard canUseMmax2Tft else {
+                alert = AlertState(title: "车辆型号不匹配", message: "请连接并认证序列号以 1RDA 开头的 MMAX2 110P，再选择该车型的固件方案。")
+                return false
+            }
+            return true
+        }
+        let code = connectedModelCode
         if code == "36DB", profile != .fz3_110, kind != .customDIS, kind != .customTFT {
             alert = AlertState(title: "车辆型号不匹配", message: "已识别 Fz3 110，请选择该车型的固件方案。")
             return false
@@ -519,6 +535,9 @@ final class AppModel: ObservableObject {
 
     private func executeWrite(_ kind: WriteKind) {
         guard authenticated, !busy, !extraBusy, validateSpecialFirmwareTarget(kind) else { return }
+        let writeProfile = profile
+        let writeDevice = connectedDeviceID
+        let writeSerial = identity?.serial
         busy = true
         progress = 0
         otaStartedAt = Date()
@@ -536,7 +555,11 @@ final class AppModel: ObservableObject {
                 UIApplication.shared.isIdleTimerDisabled = false
             }
             do {
-                let firmware = try kind.loadData(profile: profile,
+                guard authenticated, profile == writeProfile, connectedDeviceID == writeDevice,
+                      identity?.serial == writeSerial else {
+                    throw BLEError.message("车辆或固件方案已改变，请重新确认后再写入")
+                }
+                let firmware = try kind.loadData(profile: writeProfile,
                                                  customDIS: customDIS,
                                                  customTFT: customTFT)
                 appendLog("[FW] \(kind.logTitle) size=\(firmware.count) sha256=\(sha256Hex(firmware).prefix(16))…")
@@ -556,7 +579,7 @@ final class AppModel: ObservableObject {
                     }
                 }
                 switch kind {
-                case .tftStock, .mz3TftEgg, .mzMixPowerPanel, .customTFT:
+                case .tftStock, .mz3TftEgg, .mzMixPowerPanel, .mmax2TftCardToggle, .customTFT:
                     try await client.writeTFT(firmware: firmware, onStage: onStage, onProgress: onProgress)
                 default:
                     try await client.writeDIS(firmware: firmware, onStage: onStage, onProgress: onProgress)
@@ -1041,6 +1064,7 @@ enum WriteKind {
     case mzMixPowerPanel
     case mz3SpeedToggleFirmware
     case mz3TftEgg
+    case mmax2TftCardToggle
     case tftStock
     case customDIS
     case customTFT
@@ -1057,6 +1081,7 @@ enum WriteKind {
         case .mzMixPowerPanel: return "TFT 功率面板 v17"
         case .mz3SpeedToggleFirmware: return "MZ3 可控速度显示 DIS"
         case .mz3TftEgg: return "MZ3 TFT 彩蛋版"
+        case .mmax2TftCardToggle: return "MMAX2 TFT 投屏小窗开关"
         case .tftStock: return "TFT 原厂"
         case .customDIS: return "自定义 DIS 固件"
         case .customTFT: return "自定义 TFT 固件"
@@ -1097,6 +1122,9 @@ enum WriteKind {
             let asset = FirmwareCatalog.mz3TftEgg
             return Description(title: asset.label,
                                message: "\(asset.fileName)\n将写入 MZ3 30 的 TFT 板（0x23）。仪表菜单开关需配套 DIS。")
+        case .mmax2TftCardToggle:
+            return describeMmax2Tft(FirmwareCatalog.mmax2TftCardToggle,
+                                   effect: "投屏小窗默认开启，可在仪表设置中切换。小窗开关已在 QEMU 验证。")
         case .lightingFirmware:
             let asset = FirmwareCatalog.lightingFirmware
             return Description(
@@ -1121,6 +1149,9 @@ enum WriteKind {
             guard let asset = FirmwareCatalog.tft(for: profile) else {
                 return Description(title: "TFT 原厂", message: "当前型号没有 TFT 内置固件。")
             }
+            if profile == .mmax2 {
+                return describeMmax2Tft(asset, effect: "恢复原厂 TFT 界面。恢复后仪表设置中将移除投屏小窗开关。")
+            }
             let validation: String
             switch profile {
             case .fz3_110, .fz330:
@@ -1137,6 +1168,15 @@ enum WriteKind {
             return Description(title: "自定义 TFT：\(customTFT?.name ?? "")",
                                message: "\(customTFT?.size ?? 0) 字节\nSHA-256 \(customTFT?.sha256.prefix(16) ?? "")…")
         }
+    }
+
+    private func describeMmax2Tft(_ asset: FirmwareAsset, effect: String) -> Description {
+        Description(
+            title: asset.label,
+            message: "\(asset.fileName)\n\(asset.size) 字节\nSHA-256 \(asset.sha256)\n\n"
+                + "仅向已认证的 MMAX2 110P（1RDA）开放。将写入 TFT 板（0x23），版本为 v2.5.17。实车刷写待验证，写入时请保持仪表供电。\n\n"
+                + effect
+        )
     }
 
     func loadData(profile: FirmwareProfile, customDIS: CustomFirmware?, customTFT: CustomFirmware?) throws -> Data {
@@ -1157,6 +1197,11 @@ enum WriteKind {
             return try FirmwareCatalog.load(FirmwareCatalog.mz3SpeedToggle)
         case .mz3TftEgg:
             return try FirmwareCatalog.load(FirmwareCatalog.mz3TftEgg)
+        case .mmax2TftCardToggle:
+            guard profile == .mmax2 else {
+                throw BLEError.message("投屏小窗固件仅适用于 MMAX2 110P")
+            }
+            return try FirmwareCatalog.load(FirmwareCatalog.mmax2TftCardToggle)
         case .lightingFirmware:
             return try FirmwareCatalog.load(FirmwareCatalog.lightingFirmware)
         case .lightingFirmwareV12:

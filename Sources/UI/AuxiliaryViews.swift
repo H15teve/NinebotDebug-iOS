@@ -49,6 +49,7 @@ struct FirmwareHashView: View {
             FirmwareCatalog.voltage(for: model.profile, stock: false),
             FirmwareCatalog.rescue(for: model.profile),
             FirmwareCatalog.tft(for: model.profile),
+            model.profile == .mmax2 ? FirmwareCatalog.mmax2TftCardToggle : nil,
         ].compactMap { $0 }
     }
 

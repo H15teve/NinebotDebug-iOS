@@ -250,6 +250,20 @@ enum FirmwareCatalog {
         size: 1_791_280, label: "TFT 原厂 Z019CYX25E8C8297 v341", thirdParty: false
     )
 
+    static let mmax2StockTft = FirmwareAsset(
+        fileName: "MMAX2_110P_TFT_v2.5.17_stock.bin",
+        sha256: "396e11b09dfaeb65e8ae8b43dce6bb09b0afa0bc03f083a3d3faeb25871bf6ff",
+        plainSha256: "6bb1a33689c17538f527fd680a759abdc9f1339d07399ffb979c2ed4f37fbad4",
+        size: 4_006_600, label: "MMAX2 110P 原厂 TFT v2.5.17", thirdParty: false
+    )
+
+    static let mmax2TftCardToggle = FirmwareAsset(
+        fileName: "MMAX2_110P_TFT_v2.5.17_card_toggle.bin",
+        sha256: "4f1e95c53e51aba3bdd9f46177e922f0855c27d4ad8784e552a9e183b0c8ec30",
+        plainSha256: "5c3aa17bacc36f5c2c388eb0b8c1181c0ec5bef19920779e0ca86fd0d90c62eb",
+        size: 4_015_128, label: "MMAX2 110P TFT 小窗开关版 v2.5.17", thirdParty: true
+    )
+
     // MARK: - 选择
 
     static let cz90Stock = FirmwareAsset(
@@ -329,6 +343,7 @@ enum FirmwareCatalog {
         case .mzmix2024, .untested: return tftStock
         case .f2z110: return f2zTft
         case .mz3_30, .fz3_110, .fz330: return mz3StockTft
+        case .mmax2: return mmax2StockTft
         default: return nil
         }
     }
@@ -358,6 +373,8 @@ enum FirmwareCatalog {
             assets += [lightingFirmware, lightingFirmwareV12, mzMixPowerPanel]
         case .mz3_30:
             assets += [mz3SpeedToggle, mz3TftEgg]
+        case .mmax2:
+            assets.append(mmax2TftCardToggle)
         default:
             break
         }
