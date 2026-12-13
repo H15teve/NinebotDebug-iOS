@@ -557,6 +557,16 @@ struct RootView: View {
         model.connected && model.authenticated && !model.busy && !model.extraBusy && !model.throttleBusy
     }
 
+    /// TFT 经 Wi-Fi 写入时不经过蓝牙：读到过仪表的热点信息就能写，蓝牙断开也不影响。
+    /// 内置固件仍按各自的规则核对已连接的车辆，所以蓝牙断开时能写的是自定义 TFT 文件。
+    private var canWriteTftOverWiFi: Bool {
+        model.tftWriteTransport == .wifi && model.tftWiFi != nil
+    }
+
+    private var canWriteTft: Bool {
+        (canUseVehicleControls || canWriteTftOverWiFi) && readingFirmware == nil && model.selfTestOK == true
+    }
+
     // MARK: - TFT
 
     private var tftFirmwareSubtitle: String? {
@@ -576,6 +586,10 @@ struct RootView: View {
             .pickerStyle(.segmented)
             .disabled(model.busy)
 
+            if model.tftWriteTransport == .wifi {
+                tftWiFiRows
+            }
+
             if model.profile.hasTFT {
                 Button {
                     model.requestWrite(.tftStock)
@@ -584,7 +598,7 @@ struct RootView: View {
                                tftFirmwareSubtitle,
                                symbol: "rectangle.on.rectangle")
                 }
-                .disabled(!canWrite || !model.canWriteSelectedManualProfile)
+                .disabled(!canWriteTft || !model.canWriteSelectedManualProfile)
             }
 
             if model.profile == .mmax2 {
@@ -609,18 +623,18 @@ struct RootView: View {
                 } label: {
                     writeLabel("写入 TFT 功率面板 v17", "原厂 TFT v341 · 电压、电流和功率", symbol: "gauge.with.dots.needle.33percent")
                 }
-                .disabled(!canWrite)
+                .disabled(!canWriteTft)
             }
 
             firmwareImportButton(for: .tft)
 
-            if model.authenticated, model.customTFT != nil {
+            if model.customTFT != nil, model.authenticated || canWriteTftOverWiFi {
                 Button(role: .destructive) {
                     model.requestWrite(.customTFT)
                 } label: {
                     Label("写入自定义 TFT", systemImage: "exclamationmark.octagon")
                 }
-                .disabled(!canWrite)
+                .disabled(!canWriteTft)
             }
         } header: {
             Text("TFT · 板 0x23")
@@ -633,7 +647,80 @@ struct RootView: View {
                 } else if !model.profile.hasTFT {
                     Text("\(model.profile.rawValue) 无内置 TFT 固件，可选择自定义 TFT 文件。")
                 }
-                Text("Wi-Fi 写入需先完成蓝牙认证。写入前请确认固件适用于这块屏。")
+                if model.tftWriteTransport == .wifi {
+                    Text("Wi-Fi 写入：读取仪表热点信息（需要蓝牙已认证）→ 加入仪表热点（App 能自动加入时会有系统提示，否则在 iPhone「设置」里手动加入；仪表热点不联网，状态栏不显示 Wi-Fi 图标是正常的）→ 测试连接（首次会请求「本地网络」权限）。传输时车辆必须静止，App 保持在前台。")
+                }
+                Text("写入前请确认固件适用于这块屏。")
+            }
+        }
+    }
+
+    /// Wi-Fi 通道的步骤：读取仪表热点信息（蓝牙）→ 在「设置」里加入热点 → 测试连接。
+    @ViewBuilder
+    private var tftWiFiRows: some View {
+        if let hotspot = model.tftWiFi {
+            copyableRow("仪表热点", hotspot.ssid)
+            copyableRow("热点密码", hotspot.passphrase)
+            LabeledContent("仪表地址") {
+                Text("\(hotspot.host):\(TftWiFiOta.tcpPort)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        Button {
+            model.readTftWiFiInfo()
+        } label: {
+            writeLabel("读取仪表 Wi-Fi 热点信息",
+                       model.tftWiFi == nil
+                           ? "经蓝牙读取，同时让仪表打开热点"
+                           : "重新读取" + (model.tftWiFiReadAt.map { "（上次 \(Self.clock.string(from: $0))）" } ?? ""),
+                       symbol: "wifi.router")
+        }
+        .disabled(!model.authenticated || model.busy || model.extraBusy || model.throttleBusy)
+
+        // 蓝牙没连上时说清楚：读取为什么不可点，哪些事不受影响
+        if !model.authenticated {
+            Text(model.tftWiFi == nil
+                 ? "读取热点信息需要蓝牙：先在上方连接车辆并完成认证。"
+                 : "蓝牙现在没有连接或没有认证：重新读取要先连接并认证；测试连接和 Wi-Fi 写入自定义 TFT 文件不经过蓝牙，照常可用。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+
+        if model.tftWiFi != nil {
+            Button {
+                model.testTftWiFiConnection()
+            } label: {
+                writeLabel("测试连接",
+                           model.tftWiFiProbe.isEmpty
+                               ? "连一下仪表的 \(TftWiFiOta.tcpPort) 端口，首次会请求「本地网络」权限"
+                               : model.tftWiFiProbe,
+                           symbol: "bolt.horizontal.circle")
+            }
+            .disabled(model.busy || model.extraBusy || model.throttleBusy)
+        }
+    }
+
+    private static let clock: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    private func copyableRow(_ title: String, _ value: String) -> some View {
+        LabeledContent(title) {
+            HStack(spacing: 8) {
+                Text(value)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Button {
+                    model.copyToPasteboard(value)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("拷贝\(title)")
             }
         }
     }

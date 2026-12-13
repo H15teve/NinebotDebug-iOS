@@ -47,7 +47,7 @@ enum TftWriteTransport: String, CaseIterable {
 
     var instructions: String {
         switch self {
-        case .wifi: return "将通过 Wi-Fi 写入 TFT。请允许加入仪表热点和访问本地网络，写入时保持 App 在前台。"
+        case .wifi: return "将通过 Wi-Fi 写入 TFT。App 会请求加入仪表热点、访问本地网络，请都允许；系统没有弹出加入 Wi-Fi 的请求时，先在 iPhone「设置」里手动加入仪表热点（TFT 区域可以读取热点名称和密码）。写入时保持 App 在前台。"
         case .bluetooth: return "将通过蓝牙写入 TFT。写入时请保持车辆蓝牙连接。"
         }
     }
@@ -114,6 +114,12 @@ final class AppModel: ObservableObject {
     @Published var customDIS: CustomFirmware?
     @Published var customTFT: CustomFirmware?
     @Published var tftWriteTransport: TftWriteTransport = .wifi
+    /// 经蓝牙读到的仪表热点信息。之后的加入热点、测试连接和 Wi-Fi 写入都不再经过蓝牙，
+    /// 所以蓝牙在读取之后断开也不影响写入。
+    @Published var tftWiFi: TftWiFiInfo?
+    /// 「测试连接」的结果
+    @Published var tftWiFiProbe = ""
+    @Published private(set) var tftWiFiReadAt: Date?
     @Published var checks: [String: String] = [:]
 
     // 操作
@@ -468,13 +474,14 @@ final class AppModel: ObservableObject {
             )
             return
         }
-        guard authenticated else {
+        let tftTransport = kind.isTFT ? (transport ?? tftWriteTransport) : nil
+        // Wi-Fi 通道只在读取仪表热点信息时用到蓝牙：读到之后蓝牙断开，自定义 TFT 文件仍然可以写入
+        guard authenticated || (tftTransport == .wifi && tftWiFi != nil) else {
             alert = AlertState(title: "尚未认证", message: "请先完成 Encryption2 认证，再执行固件写入。")
             return
         }
         guard !busy, !extraBusy, !throttleBusy, validateSpecialFirmwareTarget(kind) else { return }
         let selection = writeSelection(for: kind)
-        let tftTransport = kind.isTFT ? (transport ?? tftWriteTransport) : nil
         let request = kind.describe(profile: selection.profile,
                                     customDIS: customDIS,
                                     customTFT: customTFT)
@@ -602,7 +609,10 @@ final class AppModel: ObservableObject {
     }
 
     private func executeWrite(_ kind: WriteKind, selection: WriteSelection, tftTransport: TftWriteTransport?) {
-        guard authenticated, writeSelection(for: kind) == selection else {
+        // Wi-Fi 通道不经过蓝牙：读到过仪表的热点信息，蓝牙断开也能写
+        let viaWiFi = tftTransport == .wifi
+        let canWriteNow = authenticated || (viaWiFi && tftWiFi != nil)
+        guard canWriteNow, writeSelection(for: kind) == selection else {
             alert = AlertState(title: "车辆或固件方案已改变", message: "请重新确认要写入的固件。")
             return
         }
@@ -626,7 +636,7 @@ final class AppModel: ObservableObject {
             }
             var wifiPreparing = false
             do {
-                guard authenticated, writeSelection(for: kind) == selection else {
+                guard canWriteNow, writeSelection(for: kind) == selection else {
                     throw BLEError.message("车辆或固件方案已改变，请重新确认后再写入")
                 }
                 let firmware = try kind.loadData(profile: selection.profile,
@@ -651,9 +661,17 @@ final class AppModel: ObservableObject {
                 switch tftTransport {
                 case .wifi:
                     wifiPreparing = true
-                    let hotspot = try await client.readTftWiFiInfo(onStage: onStage)
-                    guard authenticated, writeSelection(for: kind) == selection else {
-                        throw BLEError.message("蓝牙连接在读取仪表热点信息后中断，请重新认证再写入")
+                    // 蓝牙在线就现读（读 SSID 的那条命令同时让仪表打开热点）；蓝牙已经断开时用之前读到的。
+                    // 后面的传输不经过蓝牙，所以这里不再要求蓝牙还连着。
+                    let hotspot: TftWiFiInfo
+                    if authenticated {
+                        hotspot = try await client.readTftWiFiInfo(onStage: onStage)
+                        tftWiFi = hotspot
+                    } else if let cached = tftWiFi {
+                        hotspot = cached
+                        appendLog("[WIFI] 蓝牙未连接，使用之前读取的仪表热点信息")
+                    } else {
+                        throw BLEError.message("还没有仪表的 Wi-Fi 热点信息，请先连接车辆、认证并读取")
                     }
                     try await TftWiFiNetwork.withHotspot(hotspot, onStage: onStage) {
                         try await TftWiFiOTAClient().write(
@@ -682,22 +700,98 @@ final class AppModel: ObservableObject {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
                 status = error.localizedDescription
                 appendLog("===== 写入失败：\(error.localizedDescription) =====")
-                if wifiPreparing, !(error is CancellationError), authenticated, writeSelection(for: kind) == selection {
-                    alert = AlertState(title: "TFT Wi-Fi 连接失败", message: error.localizedDescription,
-                                       action: .init(label: "改用蓝牙") { [weak self] in
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                            guard let self, self.authenticated, self.writeSelection(for: kind) == selection else {
-                                self?.alert = AlertState(title: "车辆或固件方案已改变", message: "请重新确认要写入的固件。")
-                                return
+                if wifiPreparing, !(error is CancellationError) {
+                    // 「改用蓝牙」只在蓝牙还连着、认证还有效时才有意义
+                    var action: AlertState.Action?
+                    if authenticated, writeSelection(for: kind) == selection {
+                        action = .init(label: "改用蓝牙") { [weak self] in
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                                guard let self, self.authenticated, self.writeSelection(for: kind) == selection else {
+                                    self?.alert = AlertState(title: "车辆或固件方案已改变", message: "请重新确认要写入的固件。")
+                                    return
+                                }
+                                self.requestWrite(kind, transport: .bluetooth)
                             }
-                            self.requestWrite(kind, transport: .bluetooth)
                         }
-                    })
+                    }
+                    alert = AlertState(title: "TFT Wi-Fi 连接失败", message: error.localizedDescription, action: action)
                 } else {
                     alert = AlertState(title: "写入中断", message: error.localizedDescription)
                 }
             }
         }
+    }
+
+    // MARK: - TFT 的 Wi-Fi 通道
+
+    /// 经蓝牙读取仪表的热点信息（读 SSID 的那条命令同时让仪表打开热点）。读到的信息留在内存里：
+    /// 之后加入热点、测试连接和 Wi-Fi 写入都不再经过蓝牙。
+    func readTftWiFiInfo() {
+        guard authenticated, !busy, !extraBusy, !throttleBusy else { return }
+        extraBusy = true
+        Task {
+            defer { extraBusy = false }
+            do {
+                let hotspot = try await client.readTftWiFiInfo { [weak self] text in
+                    Task { @MainActor in self?.appendLog("[OTA] \(text)") }
+                }
+                tftWiFi = hotspot
+                tftWiFiProbe = ""
+                tftWiFiReadAt = Date()
+                status = "已读取仪表 Wi-Fi 热点信息：\(hotspot.ssid) · \(hotspot.host):\(TftWiFiOta.tcpPort)"
+                appendLog("[WIFI] 热点 \(hotspot.ssid)，仪表地址 \(hotspot.host):\(TftWiFiOta.tcpPort)")
+            } catch {
+                status = error.localizedDescription
+                appendLog("[WIFI] 读取热点信息失败：\(error.localizedDescription)")
+                alert = AlertState(
+                    title: "读取热点信息失败",
+                    message: error.localizedDescription + "\n\n这块仪表的固件可能不支持经 Wi-Fi 写入，或者蓝牙连接已经断开。"
+                )
+            }
+        }
+    }
+
+    /// 只连接仪表的 TCP 端口然后断开，不发任何数据；首次连接会让 iOS 请求「本地网络」权限。
+    /// 不要求蓝牙在线。
+    func testTftWiFiConnection() {
+        guard let hotspot = tftWiFi, !busy, !extraBusy, !throttleBusy else { return }
+        extraBusy = true
+        tftWiFiProbe = "正在连接…"
+        let address = "\(hotspot.host):\(TftWiFiOta.tcpPort)"
+        status = "正在连接仪表 \(address)…"
+        appendLog("[WIFI] 测试连接 \(address)（首次连接时 iOS 会先问「本地网络」权限）")
+        Task {
+            defer { extraBusy = false }
+            // 等得比平时久：第一次连接时系统先弹权限请求
+            let connection = NetworkTcpConnection(host: hotspot.host, connectTimeout: 25, sendTimeout: 5)
+            do {
+                try await connection.open()
+                connection.close()
+                tftWiFiProbe = "已连上仪表"
+                status = "Wi-Fi 通道正常（\(address)），可以写入"
+                appendLog("[WIFI] 测试连接成功：\(address)")
+            } catch {
+                connection.close()
+                tftWiFiProbe = "连不上仪表"
+                status = error.localizedDescription
+                appendLog("[WIFI] 测试连接失败：\(error.localizedDescription)")
+                alert = AlertState(
+                    title: "连不上仪表",
+                    message: error.localizedDescription + "\n\n排查顺序：\n"
+                        + "① 设置 › 无线局域网 里是否连着仪表热点「\(hotspot.ssid)」。仪表热点不联网，"
+                        + "状态栏不显示 Wi-Fi 图标是正常的；提示无法接入互联网时选保持连接；\n"
+                        + "② 是否开着 VPN 或代理，有就先关掉；\n"
+                        + "③ 首次连接 iOS 会弹「本地网络」权限，点「允许」后再试一次"
+                        + "（设置 › 隐私与安全性 › 本地网络）；\n"
+                        + "④ 仪表重启后热点可能要重新读取一次才会打开：重新连接车辆并认证，再读取热点信息。"
+                )
+            }
+        }
+    }
+
+    func copyToPasteboard(_ text: String) {
+        UIPasteboard.general.string = text
+        status = "已拷贝：\(text)"
     }
 
     func setHandleLight(_ color: Color) {
