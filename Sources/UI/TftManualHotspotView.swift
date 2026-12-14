@@ -7,7 +7,8 @@ struct TftManualHotspotView: View {
     let hotspot: TftWiFiInfo
     let failureMessage: String
     let localNetworkDenied: Bool
-    let onContinue: () -> Void
+    /// `unverified` 为 true 表示系统不提供当前 Wi-Fi 名称，用户选择了不核对、直接连接仪表
+    let onContinue: (_ unverified: Bool) -> Void
     let onUseBluetooth: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
@@ -50,6 +51,9 @@ struct TftManualHotspotView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                         if verificationError == .ssidUnavailable {
                             locationActions
+                            // 免费 Apple ID 的签名带不了 Access WiFi Information，上面的授权帮不上忙。
+                            // 用户确认已加入本页显示的热点后照常继续，由仪表对 IAP BEGIN 的应答把关。
+                            Button("无法核对，直接连接仪表") { onContinue(true) }
                         }
                     }
                 }
@@ -98,9 +102,16 @@ struct TftManualHotspotView: View {
         verification = Task { @MainActor in
             defer { verification = nil }
             do {
-                try await TftWiFiNetwork.verifyCurrentHotspot(hotspot)
-                try Task.checkCancellation()
-                onContinue()
+                switch try await TftWiFiNetwork.checkCurrentHotspot(hotspot) {
+                case .confirmed:
+                    try Task.checkCancellation()
+                    onContinue(false)
+                case .differentNetwork:
+                    verificationError = .differentNetwork
+                case .unavailable:
+                    // 留在本页：说明原因，由用户决定授权后再检查，还是不核对直接连接。
+                    verificationError = .ssidUnavailable
+                }
             } catch is CancellationError {
                 return
             } catch let error as TftWiFiNetwork.JoinError {
