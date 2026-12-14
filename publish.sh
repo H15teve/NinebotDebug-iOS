@@ -79,8 +79,8 @@ if [[ ! "$RUN_ID" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 
-echo "→ 等待 Actions 构建（首次约 4-8 分钟）"
-for i in $(seq 1 100); do
+echo "→ 等待 Actions 完成测试和 IPA 构建"
+for i in $(seq 1 360); do
   RUN=$(api GET "/repos/$OWNER/$REPO/actions/runs/$RUN_ID")
   STATUS=$(printf '%s' "$RUN" | json 'd.get("status", "")')
   CONCL=$(printf '%s' "$RUN" | json 'd.get("conclusion") or ""')

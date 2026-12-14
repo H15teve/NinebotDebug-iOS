@@ -43,13 +43,14 @@ enum TftWiFiNetwork {
     ) async throws {
         try Task.checkCancellation()
         if mode == .manual {
-            try await verifyManualHotspot(hotspot)
+            try await verifyCurrentHotspot(hotspot)
             onStage("TFT Wi-Fi：已确认连接到仪表热点")
             try await perform()
             return
         }
         if matches(await NEHotspotNetwork.fetchCurrent(), hotspot) {
             try Task.checkCancellation()
+            onStage("TFT Wi-Fi：已确认连接到仪表热点")
             try await perform()
             return
         }
@@ -98,6 +99,7 @@ enum TftWiFiNetwork {
             try Task.checkCancellation()
             if matches(await NEHotspotNetwork.fetchCurrent(), hotspot) {
                 try Task.checkCancellation()
+                onStage("TFT Wi-Fi：已确认连接到仪表热点")
                 try await perform()
                 return
             }
@@ -107,7 +109,7 @@ enum TftWiFiNetwork {
         throw JoinError.associationUnconfirmed
     }
 
-    static func verifyManualHotspot(_ hotspot: TftWiFiInfo) async throws {
+    static func verifyCurrentHotspot(_ hotspot: TftWiFiInfo) async throws {
         guard UIApplication.shared.applicationState == .active else { throw JoinError.notInForeground }
         let current = await NEHotspotNetwork.fetchCurrent()
         try Task.checkCancellation()

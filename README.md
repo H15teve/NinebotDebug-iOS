@@ -78,9 +78,8 @@ open NinebotDebug.xcodeproj
 | **Xcode 直接 Run** | 有线连接，选自己的 Team，最省事 |
 
 免费 Apple ID 的限制：签名 7 天过期、最多 3 个自签 App、无法使用需要付费账号的 entitlement。
-TFT 的 Wi-Fi 写入需要签名和描述文件包含 `Resources/NinebotDebug.entitlements` 中的
-Hotspot Configuration 与 Access WiFi Information。使用 TFT Wi-Fi 时，请允许加入仪表热点及访问本地网络。
-如果签名没有这两项能力，可在 App 里手动选择 TFT 的蓝牙通道。
+TFT 的 Wi-Fi 写入需要核对当前热点名称。Access WiFi Information 权限由签名提供，自动加入还需要 Hotspot Configuration。
+自动加入失败时，可到 iPhone「设置」里手动加入仪表热点，再回 App 核对热点名称。使用时请允许访问本地网络。
 
 打包命令（CI 里同样执行）：
 
@@ -111,10 +110,12 @@ zip -qry NinebotDebug-unsigned.ipa Payload
 TFT IAP、自定义固件导入、断点续传（TFT 协议返回 resumeIndex 时）、status=5 重传、IAP RESET。
 未实现：上游的启动图/全屏动画自定义包（上游本身也已移除）。
 
-TFT 写入默认通过 Wi-Fi。App 在蓝牙认证后读取仪表热点信息，确认 iPhone 已连接仪表 Wi-Fi，再通过 TCP 传输固件。
+TFT 写入默认通过 Wi-Fi。App 在蓝牙认证后读取仪表热点信息，核对车辆和热点后通过 TCP 传输固件。可先在 TFT 区域只检查 TCP 连通性。
 在 TFT 区域可以手动选择蓝牙。热点或 TCP 连接在写入开始前失败时，可在提示中选择「改用蓝牙」，并重新确认写入。
-Wi-Fi 写入时需保持 App 在前台。
-MMAX2 110P 的 Wi-Fi 写入尚未实车验证。[安卓版 Wi-Fi OTA 实现](https://github.com/EVWD1337/NinebotDebug/pull/90)
+Wi-Fi 写入时需保持 App 在前台。连接采用 iOS 系统路由，发送第一帧前再次核对认证车辆和热点。
+仪表对乱序的包会连发重传请求，客户端在读完这批回执后再重发。手动运行 GitHub Actions 构建时会先跑模拟仪表测试。
+PR 作者曾用相同传输状态机的私有版本在 MMAX2 110P 上完成一次 Wi-Fi 写入。本仓库的合并版本仍待实车验证。
+[PR #7 实车记录](https://github.com/huajiaoshu520/NinebotDebug-iOS/pull/7) · [安卓版 Wi-Fi OTA 实现](https://github.com/EVWD1337/NinebotDebug/pull/90)
 
 ## 协议速查（与代码常量一致）
 

@@ -70,8 +70,21 @@ struct TftHotspotRecovery: Identifiable {
     let id = UUID()
     let hotspot: TftWiFiInfo
     let failureMessage: String
+    let localNetworkDenied: Bool
     let onContinue: () -> Void
-    let onUseBluetooth: () -> Void
+    let onUseBluetooth: (() -> Void)?
+
+    init(hotspot: TftWiFiInfo, error: Error, onContinue: @escaping () -> Void, onUseBluetooth: (() -> Void)? = nil) {
+        self.hotspot = hotspot
+        failureMessage = error.localizedDescription
+        if case .localNetworkDenied? = error as? TftWiFiOTAClient.ConnectionError {
+            localNetworkDenied = true
+        } else {
+            localNetworkDenied = false
+        }
+        self.onContinue = onContinue
+        self.onUseBluetooth = onUseBluetooth
+    }
 }
 
 @MainActor
@@ -465,6 +478,62 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func checkTftWiFiConnection() {
+        checkTftWiFiConnection(generation: connectionGeneration, manualHotspot: nil)
+    }
+
+    private func checkTftWiFiConnection(generation: UUID, manualHotspot: TftWiFiInfo?) {
+        guard connected, authenticated, connectionGeneration == generation, !busy, !extraBusy, !throttleBusy else { return }
+        extraBusy = true
+        status = "正在检查 TFT Wi-Fi 连接…"
+        appendLog("[TFT Wi-Fi] 开始检查 TCP 连接")
+        Task { [self] in
+            defer { extraBusy = false }
+            var recoveryHotspot = manualHotspot
+            let log: (String) -> Void = { [weak self] text in
+                Task { @MainActor in
+                    guard let self, self.connectionGeneration == generation else { return }
+                    self.appendLog("[TFT Wi-Fi] \(text)")
+                }
+            }
+            do {
+                let hotspot: TftWiFiInfo
+                if let manualHotspot {
+                    hotspot = manualHotspot
+                } else {
+                    hotspot = try await client.readTftWiFiInfo(onStage: log)
+                    recoveryHotspot = hotspot
+                }
+                guard connected, authenticated, connectionGeneration == generation else { return }
+                try await TftWiFiNetwork.withHotspot(hotspot, mode: manualHotspot == nil ? .automatic : .manual,
+                                                   onStage: log) {
+                    guard self.connected, self.authenticated, self.connectionGeneration == generation else {
+                        throw BLEError.message("蓝牙连接已改变，请重新认证后再检查")
+                    }
+                    try await TftWiFiOTAClient().testConnection(host: hotspot.host, onStage: log)
+                    try await TftWiFiNetwork.verifyCurrentHotspot(hotspot)
+                }
+                guard connected, authenticated, connectionGeneration == generation else { return }
+                status = "TFT Wi-Fi TCP 已连通。未发送固件。"
+                appendLog("[TFT Wi-Fi] \(status)")
+                alert = AlertState(title: "TFT Wi-Fi 连接正常", message: status)
+            } catch {
+                guard !(error is CancellationError), connected, authenticated, connectionGeneration == generation else { return }
+                status = error.localizedDescription
+                appendLog("[TFT Wi-Fi] 检查失败：\(status)")
+                if let hotspot = recoveryHotspot {
+                    tftHotspotRecovery = TftHotspotRecovery(hotspot: hotspot, error: error, onContinue: { [weak self] in
+                        guard let self else { return }
+                        self.tftHotspotRecovery = nil
+                        self.checkTftWiFiConnection(generation: generation, manualHotspot: hotspot)
+                    })
+                } else {
+                    alert = AlertState(title: "TFT Wi-Fi 检查失败", message: status)
+                }
+            }
+        }
+    }
+
     func requestWrite(_ kind: WriteKind, transport: TftWriteTransport? = nil, manualHotspot: TftWiFiInfo? = nil) {
         guard selfTestOK == true else {
             alert = AlertState(
@@ -682,6 +751,12 @@ final class AppModel: ObservableObject {
                         }
                         try await TftWiFiOTAClient().write(
                             firmware: firmware, host: hotspot.host,
+                            validateConnection: {
+                                try await TftWiFiNetwork.verifyCurrentHotspot(hotspot)
+                                guard self.connected, self.authenticated, self.writeSelection(for: kind) == selection else {
+                                    throw BLEError.message("车辆或固件方案已改变，请重新确认后再写入")
+                                }
+                            },
                             onBegin: { wifiPreparing = false }, onStage: onStage, onProgress: onProgress
                         )
                     }
@@ -708,8 +783,7 @@ final class AppModel: ObservableObject {
                 status = error.localizedDescription
                 appendLog("===== 写入失败：\(error.localizedDescription) =====")
                 if wifiPreparing, !(error is CancellationError), authenticated, writeSelection(for: kind) == selection {
-                    offerTftRecovery(kind, selection: selection, hotspot: error is TftWiFiNetwork.JoinError ? recoveryHotspot : nil,
-                                     message: error.localizedDescription)
+                    offerTftRecovery(kind, selection: selection, hotspot: recoveryHotspot, error: error)
                 } else {
                     alert = AlertState(title: "写入中断", message: error.localizedDescription)
                 }
@@ -717,20 +791,20 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func offerTftRecovery(_ kind: WriteKind, selection: WriteSelection, hotspot: TftWiFiInfo?, message: String) {
+    private func offerTftRecovery(_ kind: WriteKind, selection: WriteSelection, hotspot: TftWiFiInfo?, error: Error) {
         let useBluetooth: () -> Void = { [weak self] in
             self?.confirmTftRetry(kind, selection: selection, transport: .bluetooth)
         }
         if let hotspot {
             tftHotspotRecovery = TftHotspotRecovery(
-                hotspot: hotspot, failureMessage: message,
+                hotspot: hotspot, error: error,
                 onContinue: { [weak self] in
                     self?.confirmTftRetry(kind, selection: selection, transport: .wifi, manualHotspot: hotspot)
                 },
                 onUseBluetooth: useBluetooth
             )
         } else {
-            alert = AlertState(title: "TFT Wi-Fi 连接失败", message: message,
+            alert = AlertState(title: "TFT Wi-Fi 连接失败", message: error.localizedDescription,
                                action: .init(label: "改用蓝牙", run: useBluetooth))
         }
     }

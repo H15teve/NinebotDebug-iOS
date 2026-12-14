@@ -88,6 +88,7 @@ struct RootView: View {
         }
         .sheet(item: $model.tftHotspotRecovery) { recovery in
             TftManualHotspotView(hotspot: recovery.hotspot, failureMessage: recovery.failureMessage,
+                                 localNetworkDenied: recovery.localNetworkDenied,
                                  onContinue: recovery.onContinue, onUseBluetooth: recovery.onUseBluetooth)
         }
         .fullScreenCover(isPresented: $model.showDisclaimer) {
@@ -611,6 +612,15 @@ struct RootView: View {
             }
             .pickerStyle(.segmented)
             .disabled(model.busy)
+
+            if model.authenticated {
+                Button {
+                    model.checkTftWiFiConnection()
+                } label: {
+                    writeLabel("检查 TFT Wi-Fi 连接", "只检查 TCP 连通性", symbol: "wifi")
+                }
+                .disabled(!canUseVehicleControls)
+            }
 
             if model.profile.hasTFT {
                 Button {

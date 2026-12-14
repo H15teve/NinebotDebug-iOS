@@ -6,8 +6,9 @@ import UniformTypeIdentifiers
 struct TftManualHotspotView: View {
     let hotspot: TftWiFiInfo
     let failureMessage: String
+    let localNetworkDenied: Bool
     let onContinue: () -> Void
-    let onUseBluetooth: () -> Void
+    let onUseBluetooth: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -22,6 +23,9 @@ struct TftManualHotspotView: View {
                 if !failureMessage.isEmpty {
                     Section {
                         Text(failureMessage).foregroundStyle(.secondary)
+                        if localNetworkDenied {
+                            Button("打开 App 权限设置", action: openAppSettings)
+                        }
                     }
                 }
                 Section {
@@ -49,9 +53,11 @@ struct TftManualHotspotView: View {
                         }
                     }
                 }
-                Section {
-                    Button("改用蓝牙", action: onUseBluetooth)
-                        .disabled(verification != nil)
+                if let onUseBluetooth {
+                    Section {
+                        Button("改用蓝牙", action: onUseBluetooth)
+                            .disabled(verification != nil)
+                    }
                 }
             }
             .navigationTitle("手动连接仪表热点")
@@ -76,14 +82,15 @@ struct TftManualHotspotView: View {
             Text("此权限用于让 iOS 提供当前 Wi-Fi 名称。App 不读取位置坐标。")
                 .font(.footnote).foregroundStyle(.secondary)
         case .denied:
-            Button("打开 App 权限设置") {
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    UIApplication.shared.open(url)
-                }
-            }
+            Button("打开 App 权限设置", action: openAppSettings)
         case .precise:
             EmptyView()
         }
+    }
+
+    private func openAppSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
     }
 
     private func verify() {
@@ -91,7 +98,7 @@ struct TftManualHotspotView: View {
         verification = Task { @MainActor in
             defer { verification = nil }
             do {
-                try await TftWiFiNetwork.verifyManualHotspot(hotspot)
+                try await TftWiFiNetwork.verifyCurrentHotspot(hotspot)
                 try Task.checkCancellation()
                 onContinue()
             } catch is CancellationError {
