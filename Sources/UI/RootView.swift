@@ -427,14 +427,16 @@ struct RootView: View {
                     .disabled(!canWriteBuiltIn)
                 }
 
-                Button {
-                    model.requestWrite(.disSpeed)
-                } label: {
-                    writeLabel(model.profile.disWriteTitle,
-                               model.profile.isThirdPartySpeed ? "第三方上传固件" : "只改显示限速",
-                               symbol: "speedometer")
+                if let speed = FirmwareCatalog.speed(for: model.profile) {
+                    Button {
+                        model.requestWrite(.disSpeed)
+                    } label: {
+                        writeLabel(model.profile.disWriteTitle,
+                                   speed.thirdParty ? "第三方上传固件" : "只改显示限速",
+                                   symbol: "speedometer")
+                    }
+                    .disabled(!canWriteBuiltIn)
                 }
-                .disabled(!canWriteBuiltIn)
 
                 if model.profile == .mzmix2024 {
                     Button {

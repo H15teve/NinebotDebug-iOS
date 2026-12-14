@@ -72,6 +72,7 @@ enum VehicleModelCatalog {
         case "2PDD", "2PDE": return [.mzmix25]
         case "2PDA": return [.mzmax2025, .mmax2]
         case "1RDA", "1RDF": return [.mmax2]
+        case "2VDA": return [.mmax110mk2]
         case "0KDK": return [.f2z110max]
         default: return []
         }

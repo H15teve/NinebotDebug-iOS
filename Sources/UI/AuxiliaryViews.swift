@@ -101,6 +101,10 @@ struct FirmwareDiffView: View {
                     ProgressView()
                     Text("逐字节对比中…").font(.footnote).foregroundStyle(.secondary)
                 }
+            } else if comparisons.isEmpty {
+                Text("当前方案只有原厂包，没有可对比的内置固件。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             } else {
                 ForEach(comparisons) { item in
                     DisclosureGroup {

@@ -9,6 +9,7 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
     case fz330 = "FZ330"
     case cz90 = "Cz90"
     case mmax2 = "Mmax2 110P"
+    case mmax110mk2 = "MMAX110 Mk2"
     case mzmix25 = "MZ MIX 25"
     case f2z110 = "F2z 110"
     case f2z110max = "F2z 110 Max"
@@ -32,16 +33,13 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
         case .fz330: return "FZ330 DIS 61358"
         case .cz90: return "Cz90 DIS v1323"
         case .mmax2: return "Mmax2 110P v6.4.1"
+        case .mmax110mk2: return "2VDA · DIS 原厂恢复"
         case .mzmix25: return "MZ MIX 25 v3.1.5"
         case .f2z110: return "F2z 110 v865"
         case .f2z110max: return "F2z 110 Max v2401"
         case .nzmix: return "NZMIX DIS v3.18 / v3.14"
         case .f90m: return "F90M DIS v2.5.11"
         }
-    }
-
-    var isThirdPartySpeed: Bool {
-        FirmwareCatalog.speed(for: self).thirdParty
     }
 
     var disWriteTitle: String {
@@ -57,6 +55,8 @@ enum FirmwareProfile: String, CaseIterable, Identifiable {
         switch self {
         case .mzmax2025:
             return "需手动确认实车为 MZMAX2025。序列号前缀 2PDA 也用于 MMAX2 110P。原厂 DIS v3.1.5 与 TFT v607 为上游核对的共用载荷。候选 DIS 只调整了部分阈值，实车表现待验证。"
+        case .mmax110mk2:
+            return "上游收录的用户提供原厂 DIS 包，仅用于序列号以 2VDA 开头的 MMAX110 Mk2。实车写入待验证。"
         case .nzmix:
             return "两份固件由 Zeus 提供，目标板兼容性待验证。v3.18 原厂包仅供核对哈希，封装校验未通过，暂不可用于恢复。"
         case .f90m:
@@ -369,6 +369,13 @@ enum FirmwareCatalog {
         size: 418_160, label: "MZ3 30 可控速度显示固件", thirdParty: false
     )
 
+    static let mmax110mk2Stock = FirmwareAsset(
+        fileName: "MMAX110_MK2_stock.bin",
+        sha256: "ebfda3f868fcdd394e24c63cf28a8d69da78b1d9cd8ca5d5e1b7e5a50c9cbb86",
+        plainSha256: "2bfe3a328c14d395d2e60f06c2b1bcee48c4d9224c8bf41ffd6c63b1575a08ec",
+        size: 434_656, label: "MMAX110 Mk2 DIS 原厂（用户提供）", thirdParty: true
+    )
+
     static func stock(for profile: FirmwareProfile) -> FirmwareAsset? {
         switch profile {
         case .mzmix2024, .untested: return disStock
@@ -378,6 +385,7 @@ enum FirmwareCatalog {
         case .fz330: return fz330Stock
         case .cz90: return cz90Stock
         case .mmax2: return mmax2Stock
+        case .mmax110mk2: return mmax110mk2Stock
         case .mzmix25: return mzmix25Stock
         case .f2z110: return f2zStock
         case .f2z110max: return f2zMaxStock
@@ -386,7 +394,7 @@ enum FirmwareCatalog {
         }
     }
 
-    static func speed(for profile: FirmwareProfile) -> FirmwareAsset {
+    static func speed(for profile: FirmwareProfile) -> FirmwareAsset? {
         switch profile {
         case .mzmix2024, .untested: return disSpeed
         case .mzmax2025: return mzmax2025Candidate
@@ -395,6 +403,7 @@ enum FirmwareCatalog {
         case .fz330: return fz330Speed
         case .cz90: return cz90Speed
         case .mmax2: return mmax2Speed
+        case .mmax110mk2: return nil
         case .mzmix25: return mzmix25Speed
         case .f2z110: return f2zSpeed
         case .f2z110max: return f2zMaxSpeed

@@ -36,8 +36,7 @@ enum FirmwareDiff {
         }
 
         var variants: [(String, FirmwareAsset)] = []
-        let speed = FirmwareCatalog.speed(for: profile)
-        if speed.fileName != baseAsset.fileName {
+        if let speed = FirmwareCatalog.speed(for: profile), speed.fileName != baseAsset.fileName {
             let title = profile.manualFirmwareWriteNote == nil ? "显示解锁" : speed.label
             variants.append((title, speed))
         }

@@ -591,6 +591,12 @@ final class AppModel: ObservableObject {
                 return false
             }
             return true
+        case .disSpeed:
+            guard FirmwareCatalog.speed(for: profile) != nil else {
+                alert = AlertState(title: "没有显示固件", message: "当前方案没有内置显示固件。")
+                return false
+            }
+            return true
         case .lightingFirmware, .lightingFirmwareV12, .mzMixPowerPanel:
             return profile == .mzmix2024 && connectedModelCode == "0WDA"
         case .mz3SpeedToggleFirmware, .mz3TftEgg:
@@ -1358,7 +1364,9 @@ enum WriteKind {
             return Description(title: asset.label,
                                message: "\(asset.fileName)\n\(asset.size) 字节\n\n将写入 DIS 板（0x01）。\(compatibility)")
         case .disSpeed:
-            let asset = FirmwareCatalog.speed(for: profile)
+            guard let asset = FirmwareCatalog.speed(for: profile) else {
+                return Description(title: "DIS 显示固件", message: "当前方案没有内置显示固件。")
+            }
             let effect = profile.manualFirmwareWriteNote ?? (profile == .fz3_110
                 ? "仅解除仪表速度显示封顶。iOS 实车刷写待验证。"
                 : "只改写显示/限速相关数据，需自行承担合规与安全风险。")
@@ -1440,7 +1448,11 @@ enum WriteKind {
                 throw BLEError.message("当前方案没有原厂恢复固件")
             }
             return try FirmwareCatalog.load(asset)
-        case .disSpeed: return try FirmwareCatalog.load(FirmwareCatalog.speed(for: profile))
+        case .disSpeed:
+            guard let asset = FirmwareCatalog.speed(for: profile) else {
+                throw BLEError.message("当前方案没有内置显示固件")
+            }
+            return try FirmwareCatalog.load(asset)
         case .disVoltageStock:
             guard let asset = FirmwareCatalog.voltage(for: profile, stock: true) else {
                 throw BLEError.message("当前型号没有时间电压固件")
