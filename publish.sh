@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# 一键：建仓库 → 推送 → 等 CI → 下载未签名 IPA
+# 一键：建仓库 → 推送 → 手动触发 CI → 下载未签名 IPA
 #
 #   ./publish.sh <github_token> [repo_name] [owner]
 #
-# token 需要：Contents: Read and write（已存在的仓库），
+# token 需要 Contents 和 Actions 的读写权限，
 #            想自动建库再加 Administration: Read and write。
 # 脚本不会回显 token；跑完请在 GitHub 上撤销它。
 set -euo pipefail
@@ -21,16 +21,16 @@ fi
 command -v unzip >/dev/null 2>&1 || apk add --no-cache unzip >/dev/null 2>&1 || true
 
 api() {
-  local method="$1" path="$2" data="${3:-}"
+  local method="$1" path="$2" data="${3:-}" version="${4:-2022-11-28}"
   if [ -n "$data" ]; then
     curl -sS -X "$method" -H "Authorization: Bearer $TOKEN" \
       -H "Accept: application/vnd.github+json" \
-      -H "X-GitHub-Api-Version: 2022-11-28" \
+      -H "X-GitHub-Api-Version: $version" \
       -d "$data" "$API$path"
   else
     curl -sS -X "$method" -H "Authorization: Bearer $TOKEN" \
       -H "Accept: application/vnd.github+json" \
-      -H "X-GitHub-Api-Version: 2022-11-28" "$API$path"
+      -H "X-GitHub-Api-Version: $version" "$API$path"
   fi
 }
 
@@ -71,21 +71,21 @@ if ! git push -q -u origin main 2>/tmp/push.err; then
 fi
 git remote set-url origin "https://github.com/${OWNER}/${REPO}.git"
 
+echo "→ 手动触发 IPA 构建"
+DISPATCH=$(api POST "/repos/$OWNER/$REPO/actions/workflows/ios.yml/dispatches" '{"ref":"main"}' 2026-03-10)
+RUN_ID=$(printf '%s' "$DISPATCH" | json 'd.get("workflow_run_id", "")' || true)
+if [[ ! "$RUN_ID" =~ ^[0-9]+$ ]]; then
+  echo "无法触发 IPA 构建，请检查令牌的 Actions 写入权限和工作流状态。" >&2
+  exit 1
+fi
+
 echo "→ 等待 Actions 构建（首次约 4-8 分钟）"
-RUN_ID=""
 for i in $(seq 1 100); do
-  RUNS=$(api GET "/repos/$OWNER/$REPO/actions/runs?per_page=1")
-  RUN_ID=$(printf '%s' "$RUNS" | python3 -c 'import json,sys
-try:
-  d=json.load(sys.stdin); w=d.get("workflow_runs",[])
-  print(w[0]["id"] if w else "")
-except Exception: print("")')
-  if [ -n "$RUN_ID" ]; then
-    STATUS=$(api GET "/repos/$OWNER/$REPO/actions/runs/$RUN_ID" | json 'd.get("status","")')
-    CONCL=$(api GET "/repos/$OWNER/$REPO/actions/runs/$RUN_ID" | json 'd.get("conclusion","") or ""')
-    printf "\r  %s %s   " "$STATUS" "$CONCL"
-    if [ "$STATUS" = "completed" ]; then break; fi
-  fi
+  RUN=$(api GET "/repos/$OWNER/$REPO/actions/runs/$RUN_ID")
+  STATUS=$(printf '%s' "$RUN" | json 'd.get("status", "")')
+  CONCL=$(printf '%s' "$RUN" | json 'd.get("conclusion") or ""')
+  printf "\r  %s %s   " "$STATUS" "$CONCL"
+  if [ "$STATUS" = "completed" ]; then break; fi
   sleep 10
 done
 echo

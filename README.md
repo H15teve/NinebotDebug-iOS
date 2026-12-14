@@ -41,13 +41,13 @@ cd NinebotDebug-iOS
 # 可选：./publish.sh <token> my-repo my-account
 ```
 
-脚本会：建私有仓库 → 推送 → 等 GitHub Actions（macos-14）构建 → 把
+脚本会创建私有仓库、推送代码、手动触发 GitHub Actions 构建，再把
 `NinebotDebug-unsigned.ipa` 下载到 `/var/minis/shared/`。
 失败时会打印失败的步骤名和 run 链接。
 
 Token 权限：
 - Classic PAT：`repo` + `workflow`（要自动建库）
-- Fine-grained：Contents `Read and write`、Actions `Read`，自动建库还需 Administration `Read and write`
+- Fine-grained：Contents 和 Actions 都需 `Read and write`，自动建库还需 Administration `Read and write`
 - 用完立刻在 GitHub 撤销。脚本不会回显 token。
 
 ## 构建
@@ -61,7 +61,7 @@ open NinebotDebug.xcodeproj
 # 在 Signing & Capabilities 里选择自己的 Team，然后 Run
 ```
 
-或者推送到 GitHub，Actions 会自动跑 `macos-14` 构建：
+也可在 GitHub 的「Actions → Build unsigned IPA」中点「Run workflow」手动构建。
 
 - 产物：`Actions → Build unsigned IPA → Artifacts → NinebotDebug-unsigned-ipa`
 - 得到 `NinebotDebug-unsigned.ipa`（**未签名**，不能直接双击安装）
