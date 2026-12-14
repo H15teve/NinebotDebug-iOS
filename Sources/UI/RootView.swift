@@ -828,21 +828,8 @@ struct RootView: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(!canUseVehicleControls)
-            }
-
-            DisclosureGroup("P 档呼吸灯") {
-                ColorPicker("颜色", selection: Binding(
-                    get: { Color(red: Double(model.pBreathe.r)/255, green: Double(model.pBreathe.g)/255, blue: Double(model.pBreathe.b)/255) },
-                    set: { model.setPBreatheColor($0) }
-                ), supportsOpacity: false)
-                HStack(spacing: 18) {
-                    Button("读取") { model.readPBreathe() }
-                    Button("写入") { model.writePBreathe() }
-                    Button("默认") { model.resetPBreathe() }
-                    Spacer()
-                }
-                .buttonStyle(.borderless)
-                .disabled(!canUseVehicleControls)
+                Text("在「P 档灯」的模式中选择「呼吸」。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             if model.canUseDisplayCap {
