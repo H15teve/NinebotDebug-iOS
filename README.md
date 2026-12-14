@@ -117,7 +117,8 @@ TFT 写入默认通过 Wi-Fi。App 在蓝牙认证后读取仪表热点信息，
 在 TFT 区域可以手动选择蓝牙。热点或 TCP 连接在写入开始前失败时，可在提示中选择「改用蓝牙」，并重新确认写入。
 Wi-Fi 写入时需保持 App 在前台、蓝牙在线且已认证。连接采用 iOS 系统路由，发送第一帧前再次核对认证车辆。
 仪表对乱序的包会连发重传请求，客户端在读完这批回执后再重发。手动运行 GitHub Actions 构建时会先跑模拟仪表测试。
-PR 作者曾用相同传输状态机的私有版本在 MMAX2 110P 上完成一次 Wi-Fi 写入。本仓库的合并版本仍待实车验证。
+PR 作者曾用相同传输状态机的私有版本在 MMAX2 110P 上完成一次 Wi-Fi 写入。
+本仓库的合并版本（Build 94）随后在同一台车上试过（2026-12-14）：Sideloadly + 免费 Apple ID 的签名读不到当前 Wi-Fi 名称，走不到发送这一步。
 [PR #7 实车记录](https://github.com/huajiaoshu520/NinebotDebug-iOS/pull/7) · [安卓版 Wi-Fi OTA 实现](https://github.com/EVWD1337/NinebotDebug/pull/90)
 
 ## 协议速查（与代码常量一致）
